@@ -42,15 +42,15 @@ Follows [laravel-notification-channels/discord](https://github.com/laravel-notif
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| partial | 17 | 4 | 0 | 13 | 38 | 2026-12-11 |
+| partial | 17 | 10 | 2 | 5 | 38 | 2026-12-11 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-discord/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
-
+- **WebSocket factory (`setup.get_socket`):** Instead of a subclassable `SetupCommand::getSocket($gateway)` factory returning `WebSocket\Client`, Go injects the `discord.GatewayTransport` interface with a pure-stdlib, zero-logging RFC 6455 `WebSocketGatewayTransport`.
+- **Gateway identify handshake (`setup.gateway_identify`):** PHP 1.8.0 sends a legacy OP 2 Identify frame before reading and treats OP 10 `Hello` as success. Because Discord sends `Hello` before authenticating the token, that check can report success for a revoked token. Go implements Discord Gateway v10 (`?v=10&encoding=json`): reads OP 10 `Hello` first, sends OP 2 `Identify` with `intents: 0` and `os`/`browser`/`device` properties, services OP 1 heartbeats, and requires OP 0 `READY` (failing on close code `4004`, OP 9 `Invalid Session`, or timeout).
 ## Installation and configuration
 
 See the [guide](https://github.com/bowerbird-si/laravel-go-discord/blob/main/docs/index.md).
@@ -64,7 +64,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-discord/blob/main/doc
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-10 tests · 38 PHP fixtures (counted by `kit readme`)
+14 tests · 38 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
