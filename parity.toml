@@ -79,32 +79,62 @@ tests = [
 [[ability]]
 id = "client.send"
 upstream = "Discord::send($channel, array $data) (`POST channels/{channel}/messages` with `Authorization: Bot <token>`)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_client_test.go::TestConformanceClientSendAndPrivateChannelMatchPHP",
+  "testdata/conformance/client.json#client:send:basic",
+  "testdata/conformance/client.json#client:send:leading-zero-channel",
+  "testdata/conformance/client.json#client:send:embed-and-components",
+]
 
 [[ability]]
 id = "client.private_channel"
 upstream = "Discord::getPrivateChannel($userId) (`POST users/@me/channels` with `recipient_id`, returns channel `id`)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_client_test.go::TestConformanceClientSendAndPrivateChannelMatchPHP",
+  "testdata/conformance/client.json#client:private-channel:create",
+]
 
 [[ability]]
 id = "client.http_error"
 upstream = "CouldNotSendNotification::serviceRespondedWithAnHttpError (4xx/5xx with optional JSON `message`)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_client_test.go::TestConformanceClientErrorsMatchPHP",
+  "testdata/conformance/client.json#client:error:http-404-with-message",
+  "testdata/conformance/client.json#client:error:http-401-unauthorized",
+  "testdata/conformance/client.json#client:error:http-429-rate-limited",
+  "testdata/conformance/client.json#client:error:http-500-no-json",
+  "testdata/conformance/client.json#client:error:http-400-empty-message",
+]
 
 [[ability]]
 id = "client.api_error"
 upstream = "CouldNotSendNotification::serviceRespondedWithAnApiError (2xx JSON with `code > 0`)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_client_test.go::TestConformanceClientErrorsMatchPHP",
+  "testdata/conformance/client.json#client:error:api-code-positive",
+  "testdata/conformance/client.json#client:error:api-code-string",
+  "testdata/conformance/client.json#client:error:api-code-float",
+  "testdata/conformance/client.json#client:error:api-code-zero-ok",
+]
 
 [[ability]]
 id = "client.communication_error"
 upstream = "CouldNotSendNotification::serviceCommunicationError (transport failure without HTTP response)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_client_test.go::TestConformanceClientErrorsMatchPHP",
+  "testdata/conformance/client.json#client:error:communication-connect",
+  "testdata/conformance/client.json#client:error:communication-unexpected",
+]
 
 # ------------------------------------------------------------------------------
 # Notification channel and service provider
@@ -147,17 +177,33 @@ core = false
 [[ability]]
 id = "setup.get_gateway"
 upstream = "SetupCommand::getGateway() (`GET /gateway` with fallback warning to `wss://gateway.discord.gg`)"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_client_test.go::TestConformanceGatewayDiscoveryAndIdentifyV10Handshake",
+  "testdata/conformance/setup.json#setup:gateway:success",
+  "testdata/conformance/setup.json#setup:gateway:fallback-http-error",
+  "testdata/conformance/setup.json#setup:gateway:fallback-missing-url",
+]
 
 [[ability]]
 id = "setup.get_socket"
 upstream = "SetupCommand::getSocket($gateway) returning a WebSocket\\Client"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Go injects a `GatewayTransport` interface (with a pure-stdlib zero-logging RFC 6455 `WebSocketGatewayTransport`) instead of a subclassable `getSocket()` factory method on `SetupCommand`."
+tests = [
+  "conformance_client_test.go::TestConformanceGatewayDiscoveryAndIdentifyV10Handshake",
+]
 
 [[ability]]
 id = "setup.gateway_identify"
 upstream = "SetupCommand sends legacy OP 2 Identify before reading and treats OP 10 Hello as identification success"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Discord sends OP 10 Hello before authenticating the token, so PHP's check can report success for a revoked token. Go implements Discord Gateway v10 (`?v=10&encoding=json`): reads OP 10 Hello first, sends OP 2 Identify with `intents: 0` and `os`/`browser`/`device` properties, services OP 1 heartbeats, and requires OP 0 READY (failing on close code 4004, OP 9 Invalid Session, or timeout)."
+tests = [
+  "conformance_client_test.go::TestConformanceGatewayDiscoveryAndIdentifyV10Handshake",
+  "testdata/conformance/setup.json#setup:identify:success",
+  "testdata/conformance/setup.json#setup:identify:non-hello-error",
+]
