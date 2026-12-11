@@ -1,0 +1,139 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "laravel-notification-channels/discord"
+version = "1.8.0"
+commit = "6f6febc0a63cbbe8947cc21b6b75e38046803a4c"
+license = "MIT"
+url = "https://github.com/laravel-notification-channels/discord"
+
+[fixtures]
+# Shared fixtures owned by laravel-rust-discord v0.1.0. `scripts/kit parity sync`
+# copies them into `path` and updates `count`; the owner's ability ids are shared.
+count = 38
+source = "github.com/bowerbird-si/laravel-rust-discord@4cf91da3443c9b7f5de116e825870c2f0ab651df:conformance/fixtures"
+path = "testdata/conformance"
+
+[parity]
+level = "partial"
+verified = 2026-12-12
+
+# ------------------------------------------------------------------------------
+# Message builder (DiscordMessage)
+# ------------------------------------------------------------------------------
+
+[[ability]]
+id = "message.create"
+upstream = "DiscordMessage::create($body = '', $embed = [], $components = []) and constructor defaults"
+status = "planned"
+core = true
+
+[[ability]]
+id = "message.body"
+upstream = "DiscordMessage::body($body) (wire `content` field, always emitted)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "message.embed"
+upstream = "DiscordMessage::embed($embed) (wire `embeds: [embed]` when non-empty; omitted when empty)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "message.components"
+upstream = "DiscordMessage::components($components) (wire `components: [...]` when non-empty; omitted when empty)"
+status = "planned"
+core = true
+
+# ------------------------------------------------------------------------------
+# REST API client (Discord)
+# ------------------------------------------------------------------------------
+
+[[ability]]
+id = "client.send"
+upstream = "Discord::send($channel, array $data) (`POST channels/{channel}/messages` with `Authorization: Bot <token>`)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "client.private_channel"
+upstream = "Discord::getPrivateChannel($userId) (`POST users/@me/channels` with `recipient_id`, returns channel `id`)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "client.http_error"
+upstream = "CouldNotSendNotification::serviceRespondedWithAnHttpError (4xx/5xx with optional JSON `message`)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "client.api_error"
+upstream = "CouldNotSendNotification::serviceRespondedWithAnApiError (2xx JSON with `code > 0`)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "client.communication_error"
+upstream = "CouldNotSendNotification::serviceCommunicationError (transport failure without HTTP response)"
+status = "planned"
+core = true
+
+# ------------------------------------------------------------------------------
+# Notification channel and service provider
+# ------------------------------------------------------------------------------
+
+[[ability]]
+id = "channel.send"
+upstream = "DiscordChannel::send($notifiable, Notification) routing, payload assembly, and delivery"
+status = "planned"
+core = true
+
+[[ability]]
+id = "channel.skip_without_route"
+upstream = "DiscordChannel::send() returns without building or sending when notifiable provides no route"
+status = "planned"
+core = true
+
+[[ability]]
+id = "provider.config_and_registration"
+upstream = "DiscordServiceProvider registers config (`services.discord.token`), Discord service, and `discord:setup` command"
+status = "planned"
+core = true
+
+# ------------------------------------------------------------------------------
+# Setup command and Gateway identify (discord:setup)
+# ------------------------------------------------------------------------------
+
+[[ability]]
+id = "setup.missing_token"
+upstream = "SetupCommand exits non-zero with setup guidance when bot token is missing"
+status = "planned"
+core = false
+
+[[ability]]
+id = "setup.invite_prompt"
+upstream = "SetupCommand prompts for server membership, app client ID, OAuth2 bot invite link, and confirmation to continue"
+status = "planned"
+core = false
+
+[[ability]]
+id = "setup.get_gateway"
+upstream = "SetupCommand::getGateway() (`GET /gateway` with fallback warning to `wss://gateway.discord.gg`)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "setup.get_socket"
+upstream = "SetupCommand::getSocket($gateway) returning a WebSocket\\Client"
+status = "planned"
+core = false
+
+[[ability]]
+id = "setup.gateway_identify"
+upstream = "SetupCommand sends legacy OP 2 Identify before reading and treats OP 10 Hello as identification success"
+status = "planned"
+core = false
