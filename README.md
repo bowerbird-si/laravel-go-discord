@@ -42,7 +42,7 @@ Follows [laravel-notification-channels/discord](https://github.com/laravel-notif
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| partial | 17 | 0 | 0 | 17 | 38 | 2026-12-12 |
+| partial | 17 | 4 | 0 | 13 | 38 | 2026-12-12 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-discord/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -64,7 +64,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-discord/blob/main/doc
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 38 PHP fixtures (counted by `kit readme`)
+10 tests · 38 PHP fixtures (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

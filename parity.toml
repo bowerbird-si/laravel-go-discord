@@ -27,26 +27,50 @@ verified = 2026-12-12
 [[ability]]
 id = "message.create"
 upstream = "DiscordMessage::create($body = '', $embed = [], $components = []) and constructor defaults"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_message_test.go::TestConformanceMessagesMatchPHP",
+  "testdata/conformance/message.json#message:create:default",
+  "testdata/conformance/message.json#message:create:args",
+]
 
 [[ability]]
 id = "message.body"
 upstream = "DiscordMessage::body($body) (wire `content` field, always emitted)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_message_test.go::TestConformanceMessagesMatchPHP",
+  "testdata/conformance/message.json#message:body:plain",
+  "testdata/conformance/message.json#message:body:markdown-and-unicode",
+  "testdata/conformance/message.json#message:body:overwrite",
+]
 
 [[ability]]
 id = "message.embed"
 upstream = "DiscordMessage::embed($embed) (wire `embeds: [embed]` when non-empty; omitted when empty)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_message_test.go::TestConformanceMessagesMatchPHP",
+  "testdata/conformance/message.json#message:embed:single",
+  "testdata/conformance/message.json#message:embed:only-empty-body",
+  "testdata/conformance/message.json#message:embed:empty-omitted",
+  "testdata/conformance/message.json#message:embed:overwrite",
+]
 
 [[ability]]
 id = "message.components"
 upstream = "DiscordMessage::components($components) (wire `components: [...]` when non-empty; omitted when empty)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_message_test.go::TestConformanceMessagesMatchPHP",
+  "testdata/conformance/message.json#message:components:action-row-button",
+  "testdata/conformance/message.json#message:components:empty-omitted",
+  "testdata/conformance/message.json#message:full:body-embed-components",
+]
 
 # ------------------------------------------------------------------------------
 # REST API client (Discord)
