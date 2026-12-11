@@ -18,7 +18,7 @@ path = "testdata/conformance"
 
 [parity]
 level = "partial"
-verified = 2026-12-12
+verified = 2026-12-11
 
 # ------------------------------------------------------------------------------
 # Message builder (DiscordMessage)
