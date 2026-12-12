@@ -17,7 +17,7 @@ source = "github.com/bowerbird-si/laravel-rust-discord@4cf91da3443c9b7f5de116e82
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-11
 
 # ------------------------------------------------------------------------------
@@ -143,20 +143,34 @@ tests = [
 [[ability]]
 id = "channel.send"
 upstream = "DiscordChannel::send($notifiable, Notification) routing, payload assembly, and delivery"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveldiscord/laraveldiscord_test.go::TestChannelSendAndSkipMatchPHPFixtures",
+  "testdata/conformance/channel.json#channel:send:full-message",
+  "testdata/conformance/channel.json#channel:send:body-only",
+]
 
 [[ability]]
 id = "channel.skip_without_route"
 upstream = "DiscordChannel::send() returns without building or sending when notifiable provides no route"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveldiscord/laraveldiscord_test.go::TestChannelSendAndSkipMatchPHPFixtures",
+  "testdata/conformance/channel.json#channel:skip:null-route",
+  "testdata/conformance/channel.json#channel:skip:empty-string-route",
+]
 
 [[ability]]
 id = "provider.config_and_registration"
 upstream = "DiscordServiceProvider registers config (`services.discord.token`), Discord service, and `discord:setup` command"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveldiscord/laraveldiscord_test.go::TestProviderConfigValidationProductionGuardsAndRedaction",
+  "laraveldiscord/laraveldiscord_test.go::TestSetupCommandMissingTokenInviteDeclineAndFakeFlows",
+]
 
 # ------------------------------------------------------------------------------
 # Setup command and Gateway identify (discord:setup)
@@ -165,14 +179,22 @@ core = true
 [[ability]]
 id = "setup.missing_token"
 upstream = "SetupCommand exits non-zero with setup guidance when bot token is missing"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laraveldiscord/laraveldiscord_test.go::TestSetupCommandMissingTokenInviteDeclineAndFakeFlows",
+  "testdata/conformance/setup.json#setup:missing-token",
+]
 
 [[ability]]
 id = "setup.invite_prompt"
 upstream = "SetupCommand prompts for server membership, app client ID, OAuth2 bot invite link, and confirmation to continue"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laraveldiscord/laraveldiscord_test.go::TestSetupCommandMissingTokenInviteDeclineAndFakeFlows",
+  "testdata/conformance/setup.json#setup:invite-decline",
+]
 
 [[ability]]
 id = "setup.get_gateway"
@@ -181,11 +203,11 @@ status = "covered"
 core = false
 tests = [
   "conformance_client_test.go::TestConformanceGatewayDiscoveryAndIdentifyV10Handshake",
+  "laraveldiscord/laraveldiscord_test.go::TestSetupCommandLiveV10GatewayHandshakeAndFallback",
   "testdata/conformance/setup.json#setup:gateway:success",
   "testdata/conformance/setup.json#setup:gateway:fallback-http-error",
   "testdata/conformance/setup.json#setup:gateway:fallback-missing-url",
 ]
-
 [[ability]]
 id = "setup.get_socket"
 upstream = "SetupCommand::getSocket($gateway) returning a WebSocket\\Client"
