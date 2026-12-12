@@ -228,7 +228,11 @@ func (e Endpoint) MatchesRequestURL(requestURL string) bool {
 		return false
 	}
 	reqScheme := strings.ToLower(req.Scheme)
-	reqHost := strings.ToLower(req.Hostname())
+	origHost := req.Hostname()
+	if strings.ContainsRune(origHost, '%') || !isValidASCIIHostname(origHost) {
+		return false
+	}
+	reqHost := strings.ToLower(origHost)
 	reqPort, _, err := parsePortForScheme(req.Port(), reqScheme)
 	if err != nil {
 		return false

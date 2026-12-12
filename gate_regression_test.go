@@ -32,6 +32,7 @@ func TestGateRegressionClientValueFormattingRedactsToken(t *testing.T) {
 		t.Fatalf("NewClient: %v", err)
 	}
 
+	var nilClient *discord.Client
 	val := *client
 	for _, out := range []string{
 		fmt.Sprintf("%v", client),
@@ -41,18 +42,23 @@ func TestGateRegressionClientValueFormattingRedactsToken(t *testing.T) {
 		fmt.Sprintf("%v", val),
 		fmt.Sprintf("%+v", val),
 		fmt.Sprintf("%#v", val),
-		fmt.Sprintf("%s", val),
-		val.String(),
-		val.GoString(),
-		fmt.Sprintf("%v", (*discord.Client)(nil)),
+		client.String(),
+		client.GoString(),
+		nilClient.String(),
+		nilClient.GoString(),
+		nilClient.LogValue().String(),
+		fmt.Sprintf("%v", nilClient),
 	} {
 		if strings.Contains(out, canary) {
 			t.Fatalf("Client formatting leaked bot token: %q", out)
 		}
 	}
+	if nilClient.String() != "Client(<nil>)" {
+		t.Fatalf("nilClient.String() = %q, want Client(<nil>)", nilClient.String())
+	}
 
 	var buf bytes.Buffer
-	slog.New(slog.NewTextHandler(&buf, nil)).Info("client", "ptr", client, "val", val)
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("client", "ptr", client, "val", val, "nil", nilClient)
 	if strings.Contains(buf.String(), canary) {
 		t.Fatalf("slog leaked bot token: %q", buf.String())
 	}
@@ -71,7 +77,11 @@ func TestGateRegressionNonASCIIHostAndIPv4MappedLoopbackRejected(t *testing.T) {
 			t.Errorf("ParseEndpoint(%q) = %v, want ErrInvalidEndpoint", raw, err)
 		}
 	}
-
+	// MatchesRequestURL must validate original hostname before Unicode case folding (e.g. U+017F long s).
+	ep := discord.DefaultEndpoint()
+	if ep.MatchesRequestURL("https://di\u017Fcord.com/api/channels/123456789012345678/messages") {
+		t.Errorf("MatchesRequestURL accepted Unicode case-folding host")
+	}
 	for _, raw := range []string{
 		"wss://gateway\u3002discord\u3002gg",
 		"ws://[::ffff:127.0.0.1]:8080",
@@ -157,9 +167,21 @@ func TestGateRegressionGatewayCancellationAndHeartbeatBudget(t *testing.T) {
 				},
 			},
 			{
+				name: "status-missing-trailing-space",
+				resp: func(accept string) string {
+					return "HTTP/1.1 101\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
+				},
+			},
+			{
 				name: "nonnumeric-http-minor",
 				resp: func(accept string) string {
 					return "HTTP/1.x 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
+				},
+			},
+			{
+				name: "unicode-upgrade-protocol",
+				resp: func(accept string) string {
+					return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: web\u017Focket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
 				},
 			},
 			{
@@ -177,14 +199,23 @@ func TestGateRegressionGatewayCancellationAndHeartbeatBudget(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				gwURI := startRawWSServer(t, func(conn net.Conn, _ *bufio.Reader, _ string, headers map[string]string) {
+				var sawIdentify atomic.Bool
+				gwURI := startRawWSServer(t, func(conn net.Conn, br *bufio.Reader, _ string, headers map[string]string) {
 					accept := computeWSAccept(headers["sec-websocket-key"])
 					_, _ = io.WriteString(conn, tc.resp(accept))
+					// Keep connection open and send valid Hello so an erroneously accepted upgrade would send Identify.
+					writeServerWSFrame(conn, true, 0x1, []byte(`{"op":10,"d":{"heartbeat_interval":41250}}`))
+					if op, _, err := readClientMaskedFrame(br); err == nil && op == 0x1 {
+						sawIdentify.Store(true)
+					}
 				})
 				gwEP, _ := discord.ParseGatewayEndpoint(gwURI)
 				client, _ := discord.NewClient(synthToken, discord.WithTimeout(2*time.Second))
 				if err := client.IdentifyAt(context.Background(), gwEP, discord.DefaultGatewayIdentifyProperties()); !errors.Is(err, discord.ErrCommunication) {
 					t.Errorf("[%s] expected ErrCommunication, got %v", tc.name, err)
+				}
+				if sawIdentify.Load() {
+					t.Errorf("[%s] client transmitted Identify after malformed HTTP upgrade!", tc.name)
 				}
 			})
 		}
@@ -248,10 +279,38 @@ func TestGateRegressionDeepCloneSliceViewsAndTypedContainers(t *testing.T) {
 	if again["tags"].([]string)[0] != "orig" {
 		t.Fatalf("Fake stored nested []string was mutated: %q", again["tags"].([]string)[0])
 	}
+
+	// Structs containing exported slices and map[any]string{nil: ...} must deep-clone without aliasing or panicking.
+	type taggedItem struct {
+		Tags []string
+	}
+	items := []taggedItem{{Tags: []string{"alpha"}}}
+	nilKeyMap := map[any]string{nil: "ok"}
+	structMsg := discord.Create("struct").Embed(map[string]any{
+		"items": items,
+		"weird": nilKeyMap,
+	})
+	items[0].Tags[0] = "MUTATED_STRUCT"
+	if got := structMsg.EmbedList()[0]["items"].([]taggedItem)[0].Tags[0]; got != "alpha" {
+		t.Fatalf("Message struct slice aliased caller: got %q", got)
+	}
+	if _, err := zeroFake.SendRaw(context.Background(), "123456789012345678", map[string]any{
+		"content": "struct",
+		"items":   []taggedItem{{Tags: []string{"beta"}}},
+		"weird":   nilKeyMap,
+	}); err != nil {
+		t.Fatalf("Fake.SendRaw with struct and nil-key map failed: %v", err)
+	}
+	fakeSent := zeroFake.Sent()
+	fakeSent[len(fakeSent)-1].Payload["items"].([]taggedItem)[0].Tags[0] = "MUTATED_FAKE_STRUCT"
+	if got := zeroFake.Sent()[len(fakeSent)-1].Payload["items"].([]taggedItem)[0].Tags[0]; got != "beta" {
+		t.Fatalf("Fake.Sent struct slice aliased stored record: got %q", got)
+	}
 }
 
 // TestGateRegressionExactInt64Preservation verifies large 64-bit integers do
-// not round through float64 in Message JSON/v2 round-trips or DecodeResponse.
+// not round through float64 in Message JSON/v2 round-trips or DecodeResponse
+// across plain, decimal ".0", and exponent "e0" notation.
 func TestGateRegressionExactInt64Preservation(t *testing.T) {
 	const bigInt int64 = 9007199254740993 // 2^53 + 1
 
@@ -264,22 +323,38 @@ func TestGateRegressionExactInt64Preservation(t *testing.T) {
 	if err := jsonv2.Unmarshal(rawV2, &outMsg); err != nil {
 		t.Fatalf("jsonv2.Unmarshal: %v", err)
 	}
-	gotNonce := outMsg.EmbedList()[0]["nonce"]
-	if gotNonce != bigInt {
+	if gotNonce := outMsg.EmbedList()[0]["nonce"]; gotNonce != bigInt {
 		t.Fatalf("Message round-trip rounded nonce: got %T(%v), want int64(%d)", gotNonce, gotNonce, bigInt)
 	}
 
-	resp, err := discord.DecodeResponse(200, nil, []byte(`{"id":"1","nonce":9007199254740993}`), synthToken)
-	if err != nil {
-		t.Fatalf("DecodeResponse: %v", err)
+	// Scientific and decimal ".0" representations must also stay exact.
+	var expMsg discord.Message
+	if err := jsonv2.Unmarshal([]byte(`{"body":"hi","embeds":[{"nonce":9007199254740993e0,"dec":9007199254740993.0}]}`), &expMsg); err != nil {
+		t.Fatalf("jsonv2.Unmarshal exponent/decimal: %v", err)
 	}
-	if resp["nonce"] != bigInt {
-		t.Fatalf("DecodeResponse rounded nonce: got %T(%v), want int64(%d)", resp["nonce"], resp["nonce"], bigInt)
+	if got := expMsg.EmbedList()[0]["nonce"]; got != bigInt {
+		t.Fatalf("Message exponent rounded nonce: got %T(%v), want int64(%d)", got, got, bigInt)
 	}
-	// Verify re-marshaling preserves exact digits.
-	re, _ := json.Marshal(resp)
-	if !strings.Contains(string(re), "9007199254740993") {
-		t.Fatalf("re-marshaled response lost precision: %s", string(re))
+	if got := expMsg.EmbedList()[0]["dec"]; got != bigInt {
+		t.Fatalf("Message decimal .0 rounded nonce: got %T(%v), want int64(%d)", got, got, bigInt)
+	}
+
+	for _, rawBody := range []string{
+		`{"id":"1","nonce":9007199254740993}`,
+		`{"id":"1","nonce":9007199254740993.0}`,
+		`{"id":"1","nonce":9007199254740993e0}`,
+	} {
+		resp, err := discord.DecodeResponse(200, nil, []byte(rawBody), synthToken)
+		if err != nil {
+			t.Fatalf("DecodeResponse(%s): %v", rawBody, err)
+		}
+		if resp["nonce"] != bigInt {
+			t.Fatalf("DecodeResponse(%s) rounded nonce: got %T(%v), want int64(%d)", rawBody, resp["nonce"], resp["nonce"], bigInt)
+		}
+		re, _ := json.Marshal(resp)
+		if !strings.Contains(string(re), "9007199254740993") {
+			t.Fatalf("re-marshaled response lost precision: %s", string(re))
+		}
 	}
 }
 

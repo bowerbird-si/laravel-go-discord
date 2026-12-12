@@ -188,13 +188,16 @@ func sanitizeUntrustedGatewayError(err error, token string) error {
 		}
 	}
 	var gwErr *discord.GatewayError
-	if errors.As(err, &gwErr) {
+	if errors.As(err, &gwErr) && gwErr != nil {
 		if gwErr.HasCloseCode {
-			return &discord.GatewayError{
-				Message:      fmt.Sprintf("gateway closed connection with code %d", gwErr.CloseCode),
-				CloseCode:    gwErr.CloseCode,
-				HasCloseCode: true,
+			if code, ok := discord.SanitizeGatewayCloseCode(gwErr.CloseCode, token); ok {
+				return &discord.GatewayError{
+					Message:      fmt.Sprintf("gateway closed connection with code %d", code),
+					CloseCode:    code,
+					HasCloseCode: true,
+				}
 			}
+			return &discord.GatewayError{Message: "unexpected gateway response (details withheld)"}
 		}
 		if isSafeGatewayDiagnostic(gwErr.Message, token) {
 			return &discord.GatewayError{Message: gwErr.Message}
@@ -202,12 +205,11 @@ func sanitizeUntrustedGatewayError(err error, token string) error {
 		return &discord.GatewayError{Message: "unexpected gateway response (details withheld)"}
 	}
 	var commErr *discord.CommunicationError
-	if errors.As(err, &commErr) {
+	if errors.As(err, &commErr) && commErr != nil {
 		return &discord.CommunicationError{Message: discord.SanitizeTransportMessage(commErr.Message, token)}
 	}
 	return &discord.CommunicationError{Message: discord.SanitizeTransportMessage(err.Error(), token)}
 }
-
 func isSafeGatewayDiagnostic(msg, token string) bool {
 	switch msg {
 	case "gateway closed before confirming READY",

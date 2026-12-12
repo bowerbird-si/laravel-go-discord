@@ -178,12 +178,16 @@ func FuzzWebSocketUpgradeParser(f *testing.F) {
 		}
 		if err == nil {
 			s := string(raw)
-			if !strings.HasPrefix(s, "HTTP/1.1 101") && !strings.HasPrefix(s, "HTTP/1.0 101") {
+			if !strings.HasPrefix(s, "HTTP/1.1 101 ") && !strings.HasPrefix(s, "HTTP/1.0 101 ") {
 				t.Fatalf("validateHTTPUpgradeResponse accepted non-101/invalid status line: %q", s)
 			}
-			lower := strings.ToLower(s)
-			if strings.Contains(lower, "sec-websocket-extensions:") || strings.Contains(lower, "sec-websocket-protocol:") {
-				t.Fatalf("validateHTTPUpgradeResponse accepted unsolicited extension/protocol")
+			trimmed := strings.TrimSuffix(s, "\r\n\r\n")
+			for _, line := range strings.Split(trimmed, "\r\n")[1:] {
+				name, _, _ := strings.Cut(line, ":")
+				lowerName := asciiLower(name)
+				if lowerName == "sec-websocket-extensions" || lowerName == "sec-websocket-protocol" {
+					t.Fatalf("validateHTTPUpgradeResponse accepted unsolicited %q header", name)
+				}
 			}
 		}
 	})

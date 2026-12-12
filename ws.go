@@ -195,18 +195,24 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 	}
 	defer closeConn()
 
+	br := bufio.NewReaderSize(conn, 4096)
+	var (
+		writeMu  sync.Mutex
+		canceled bool
+	)
+
 	stopCancel := context.AfterFunc(opCtx, func() {
+		writeMu.Lock()
+		canceled = true
 		_ = conn.SetDeadline(time.Now())
 		closeConn()
+		writeMu.Unlock()
 	})
 	defer stopCancel()
 
 	if deadline, ok := opCtx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-
-	br := bufio.NewReaderSize(conn, 4096)
-	var writeMu sync.Mutex
 
 	if err := performHTTPUpgrade(br, conn, u, host, port, secure); err != nil {
 		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
@@ -227,7 +233,9 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 	heartbeatInterval, helloErr := ParseGatewayHello(helloFrame, BotToken{})
 	if helloErr != nil {
 		writeMu.Lock()
-		_ = writeMaskedCloseLocked(conn, 1000)
+		if !canceled && opCtx.Err() == nil {
+			_ = writeMaskedCloseLocked(conn, 1000)
+		}
 		writeMu.Unlock()
 		return GatewayExchange{
 			HelloFrame:  helloFrame,
@@ -235,19 +243,29 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 		}, nil
 	}
 
-	// Re-check cancellation immediately before transmitting credentials.
-	if err := opCtx.Err(); err != nil {
-		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
+	// Build masked OP 2 Identify frame before acquiring writeMu so cancellation
+	// during mask generation is observed synchronously inside writeMu prior to
+	// any bytes being written to the socket.
+	identFrame, buildErr := buildMaskedFrame(0x1, identifyPayload)
+	if buildErr != nil {
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, buildErr)
 	}
+	defer clear(identFrame[:cap(identFrame)])
 
-	// Step 2: Send masked OP 2 Identify frame (zero logging, buffer wiped after write).
+	// Step 2: Synchronously verify non-cancellation under writeMu and write OP 2 Identify.
 	writeMu.Lock()
-	writeErr := writeMaskedFrameLocked(conn, 0x1, identifyPayload)
+	if canceled || opCtx.Err() != nil {
+		writeMu.Unlock()
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, opCtx.Err())
+	}
+	var writeErr error
+	if _, err := conn.Write(identFrame); err != nil {
+		writeErr = &CommunicationError{Message: "connection to Discord gateway failed"}
+	}
 	writeMu.Unlock()
 	if writeErr != nil {
 		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, writeErr)
 	}
-	// Step 3: Wait for post-Identify response while servicing OP 1 heartbeat
 	// requests and periodic heartbeat ticks until opCtx expires.
 	type frameResult struct {
 		text string
@@ -457,17 +475,17 @@ func validateHTTPUpgradeResponse(headerBytes []byte, wsKey string) error {
 			return &CommunicationError{Message: "Discord gateway WebSocket error"}
 		}
 		value := strings.Trim(rawValue, " \t")
-		switch strings.ToLower(name) {
+		switch asciiLower(name) {
 		case "sec-websocket-extensions", "sec-websocket-protocol":
 			// Client offered no extensions or subprotocols; reject unsolicited selections (RFC 6455 §4.1).
 			return &CommunicationError{Message: "Discord gateway WebSocket error"}
 		case "upgrade":
-			if strings.EqualFold(value, "websocket") {
+			if asciiEqualFold(value, "websocket") {
 				hasUpgrade = true
 			}
 		case "connection":
 			for _, tok := range strings.Split(value, ",") {
-				if strings.EqualFold(strings.Trim(tok, " \t"), "upgrade") {
+				if asciiEqualFold(strings.Trim(tok, " \t"), "upgrade") {
 					hasConnection = true
 					break
 				}
@@ -497,8 +515,8 @@ func parseHTTPUpgradeStatus(statusLine string) (int, error) {
 	if !ok || (version != "HTTP/1.1" && version != "HTTP/1.0") {
 		return 0, &CommunicationError{Message: "Discord gateway WebSocket error"}
 	}
-	codeStr, _, _ := strings.Cut(rest, " ")
-	if len(codeStr) != 3 || !allASCIIDigits(codeStr) {
+	codeStr, _, hasSpace := strings.Cut(rest, " ")
+	if !hasSpace || len(codeStr) != 3 || !allASCIIDigits(codeStr) {
 		return 0, &CommunicationError{Message: "Discord gateway WebSocket error"}
 	}
 	code, err := strconv.Atoi(codeStr)
@@ -508,6 +526,40 @@ func parseHTTPUpgradeStatus(statusLine string) (int, error) {
 	return code, nil
 }
 
+func asciiLower(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			return false
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
 func isHTTPToken(s string) bool {
 	if s == "" {
 		return false
@@ -698,16 +750,14 @@ func readRawFrame(r io.Reader) (fin bool, opcode byte, payload []byte, err error
 	return fin, opcode, payload, nil
 }
 
-func writeMaskedFrameLocked(w io.Writer, opcode byte, payload []byte) error {
+func buildMaskedFrame(opcode byte, payload []byte) ([]byte, error) {
 	var mask [4]byte
 	if _, err := rand.Read(mask[:]); err != nil {
-		return &CommunicationError{Message: "Discord gateway WebSocket error"}
+		return nil, &CommunicationError{Message: "Discord gateway WebSocket error"}
 	}
 	defer clear(mask[:])
 
 	frame := make([]byte, 0, 14+len(payload))
-	defer clear(frame[:cap(frame)])
-
 	frame = append(frame, 0x80|(opcode&0x0F))
 	n := len(payload)
 	switch {
@@ -728,13 +778,20 @@ func writeMaskedFrameLocked(w io.Writer, opcode byte, payload []byte) error {
 	for i, b := range payload {
 		frame = append(frame, b^mask[i&3])
 	}
+	return frame, nil
+}
 
+func writeMaskedFrameLocked(w io.Writer, opcode byte, payload []byte) error {
+	frame, err := buildMaskedFrame(opcode, payload)
+	if err != nil {
+		return err
+	}
+	defer clear(frame[:cap(frame)])
 	if _, err := w.Write(frame); err != nil {
 		return &CommunicationError{Message: "connection to Discord gateway failed"}
 	}
 	return nil
 }
-
 func writeMaskedCloseLocked(w io.Writer, code uint16) error {
 	var buf [2]byte
 	binary.BigEndian.PutUint16(buf[:], code)

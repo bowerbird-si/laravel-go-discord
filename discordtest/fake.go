@@ -562,7 +562,7 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 			seen[k] = out.Interface()
 			iter := rv.MapRange()
 			for iter.Next() {
-				kVal := reflect.ValueOf(deepCloneAny(iter.Key().Interface(), seen))
+				kVal := cloneReflectVal(iter.Key(), seen)
 				out.SetMapIndex(kVal, cloneReflectVal(iter.Value(), seen))
 			}
 			return out.Interface()
@@ -589,6 +589,17 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 				out.Index(i).Set(cloneReflectVal(rv.Index(i), seen))
 			}
 			return out.Interface()
+		case reflect.Struct:
+			out := reflect.New(rv.Type()).Elem()
+			out.Set(rv)
+			for i := range rv.NumField() {
+				dst := out.Field(i)
+				src := rv.Field(i)
+				if dst.CanSet() && src.CanInterface() {
+					dst.Set(cloneReflectVal(src, seen))
+				}
+			}
+			return out.Interface()
 		case reflect.Pointer:
 			if rv.IsNil() {
 				return v
@@ -599,7 +610,11 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 			}
 			out := reflect.New(rv.Type().Elem())
 			seen[k] = out.Interface()
-			out.Elem().Set(cloneReflectVal(rv.Elem(), seen))
+			if rv.Elem().CanInterface() {
+				out.Elem().Set(cloneReflectVal(rv.Elem(), seen))
+			} else {
+				out.Elem().Set(rv.Elem())
+			}
 			return out.Interface()
 		default:
 			return v
@@ -608,12 +623,16 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 }
 
 func cloneReflectVal(rv reflect.Value, seen map[cloneKey]any) reflect.Value {
-	if !rv.IsValid() {
+	if !rv.IsValid() || !rv.CanInterface() {
 		return rv
 	}
 	cloned := deepCloneAny(rv.Interface(), seen)
 	if cloned == nil {
 		return reflect.Zero(rv.Type())
 	}
-	return reflect.ValueOf(cloned)
+	cv := reflect.ValueOf(cloned)
+	if cv.Type().AssignableTo(rv.Type()) {
+		return cv
+	}
+	return rv
 }

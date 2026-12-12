@@ -319,10 +319,35 @@ func SanitizeGatewayError(raw, token string) string {
 		return withheldGatewayDescription
 	}
 	opStr := strconv.FormatInt(op, 10)
-	if token != "" && (strings.EqualFold(opStr, token) || strings.Contains(strings.ToLower(token), opStr) && len(opStr) >= 4 || containsTokenFragment(opStr, token)) {
+	if tokenOverlapsCode(opStr, token) {
 		return withheldGatewayDescription
 	}
 	return fmt.Sprintf("unexpected gateway opcode %d", op)
+}
+
+// SanitizeGatewayCloseCode validates that a gateway close code does not overlap
+// the active bot token before callers include it in diagnostics or structured
+// errors.
+func SanitizeGatewayCloseCode(code uint16, token string) (uint16, bool) {
+	codeStr := strconv.Itoa(int(code))
+	if tokenOverlapsCode(codeStr, token) {
+		return 0, false
+	}
+	return code, true
+}
+
+func tokenOverlapsCode(codeStr, token string) bool {
+	if token == "" {
+		return false
+	}
+	tLower := strings.ToLower(token)
+	if strings.EqualFold(codeStr, token) {
+		return true
+	}
+	if len(codeStr) >= 4 && strings.Contains(tLower, codeStr) {
+		return true
+	}
+	return containsTokenFragment(codeStr, token)
 }
 
 func hasControlRune(s string) bool {

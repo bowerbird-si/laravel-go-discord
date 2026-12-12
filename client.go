@@ -134,12 +134,19 @@ func WithConnectTimeout(d time.Duration) ClientOption {
 //
 // Client is safe for concurrent use by multiple goroutines. String, GoString,
 // Format, and LogValue omit the bot token and custom endpoint paths.
-type Client struct {
+type clientState struct {
 	token            BotToken
 	endpoint         Endpoint
 	defaultGateway   GatewayEndpoint
 	httpClient       *http.Client
 	gatewayTransport GatewayTransport
+}
+
+type Client struct {
+	// Heap-allocated state pointer ensures formatting a dereferenced Client
+	// value prints only the pointer address (never unexported fields like
+	// token), while pointer-receiver formatting methods remain safe on nil *Client.
+	state *clientState
 }
 
 var _ Sender = (*Client)(nil)
@@ -181,11 +188,13 @@ func NewClientWithToken(token BotToken, opts ...ClientOption) (*Client, error) {
 	}
 
 	return &Client{
-		token:            token,
-		endpoint:         cfg.endpoint,
-		defaultGateway:   cfg.defaultGateway,
-		httpClient:       hc,
-		gatewayTransport: gt,
+		state: &clientState{
+			token:            token,
+			endpoint:         cfg.endpoint,
+			defaultGateway:   cfg.defaultGateway,
+			httpClient:       hc,
+			gatewayTransport: gt,
+		},
 	}, nil
 }
 
@@ -230,23 +239,23 @@ func buildHardenedHTTPClient(custom *http.Client, ep Endpoint, timeout time.Dura
 
 // HasToken reports whether a non-zero [BotToken] is configured on c.
 func (c *Client) HasToken() bool {
-	return c != nil && !c.token.IsZero()
+	return c != nil && c.state != nil && !c.state.token.IsZero()
 }
 
 // Endpoint returns the configured REST API [Endpoint].
 func (c *Client) Endpoint() Endpoint {
-	if c == nil {
+	if c == nil || c.state == nil {
 		return DefaultEndpoint()
 	}
-	return c.endpoint
+	return c.state.endpoint
 }
 
 // DefaultGateway returns the configured fallback [GatewayEndpoint].
 func (c *Client) DefaultGateway() GatewayEndpoint {
-	if c == nil {
+	if c == nil || c.state == nil {
 		return DefaultGatewayEndpoint()
 	}
-	return c.defaultGateway
+	return c.state.defaultGateway
 }
 
 // Send delivers message to a Discord channel (`POST /channels/{channelID}/messages`).
@@ -309,11 +318,14 @@ func (c *Client) GetPrivateChannel(ctx context.Context, userID string) (Snowflak
 //
 // PHP equivalent: SetupCommand::getGateway().
 func (c *Client) GetGateway(ctx context.Context) (GatewayEndpoint, error) {
+	if c == nil || c.state == nil {
+		return GatewayEndpoint{}, &CommunicationError{Message: "HTTP transport error"}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	reqURL := c.endpoint.BaseURI() + "/gateway"
-	if !c.endpoint.MatchesRequestURL(reqURL) {
+	reqURL := c.state.endpoint.BaseURI() + "/gateway"
+	if !c.state.endpoint.MatchesRequestURL(reqURL) {
 		return GatewayEndpoint{}, &CommunicationError{Message: "request URL does not match the configured Discord endpoint"}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -326,11 +338,11 @@ func (c *Client) GetGateway(ctx context.Context) (GatewayEndpoint, error) {
 	if err != nil {
 		return GatewayEndpoint{}, err
 	}
-	decoded, err := DecodeResponse(status, headers, body, c.token.ExposeSecret())
+	decoded, err := DecodeResponse(status, headers, body, c.state.token.ExposeSecret())
 	if err != nil {
 		return GatewayEndpoint{}, err
 	}
-	return DecodeGatewayURL(decoded, c.endpoint)
+	return DecodeGatewayURL(decoded, c.state.endpoint)
 }
 
 // GetGatewayOrDefault calls [Client.GetGateway] and falls back to the
@@ -341,7 +353,7 @@ func (c *Client) GetGatewayOrDefault(ctx context.Context) GatewayResolution {
 	ep, err := c.GetGateway(ctx)
 	if err != nil {
 		return GatewayResolution{
-			Endpoint:     c.defaultGateway,
+			Endpoint:     c.DefaultGateway(),
 			UsedFallback: true,
 		}
 	}
@@ -354,7 +366,7 @@ func (c *Client) GetGatewayOrDefault(ctx context.Context) GatewayResolution {
 // IdentifyGateway discovers the gateway URI (falling back to the default) and
 // runs the Discord Gateway v10 `Hello -> Identify -> READY` handshake.
 func (c *Client) IdentifyGateway(ctx context.Context, props GatewayIdentifyProperties) (GatewayResolution, error) {
-	if c.token.IsZero() {
+	if !c.HasToken() {
 		return GatewayResolution{}, &ValidationError{
 			Sentinel: ErrMissingToken,
 			Message:  "You must provide your Discord bot token to make any API requests.",
@@ -373,36 +385,36 @@ func (c *Client) IdentifyAt(ctx context.Context, endpoint GatewayEndpoint, props
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if c.token.IsZero() {
+	if !c.HasToken() {
 		return &ValidationError{
 			Sentinel: ErrMissingToken,
 			Message:  "You must provide your Discord bot token to make any API requests.",
 		}
 	}
-	payload, err := BuildIdentifyPayload(c.token, props)
+	payload, err := BuildIdentifyPayload(c.state.token, props)
 	if err != nil {
 		return err
 	}
 	defer clear(payload)
 
-	exchange, err := c.gatewayTransport.IdentifyHandshake(ctx, endpoint, payload)
+	exchange, err := c.state.gatewayTransport.IdentifyHandshake(ctx, endpoint, payload)
 	if err != nil {
-		return sanitizeReturnedGatewayError(err, c.token.ExposeSecret())
+		return sanitizeReturnedGatewayError(err, c.state.token.ExposeSecret())
 	}
-	if _, err := ParseGatewayHello(exchange.HelloFrame, c.token); err != nil {
+	if _, err := ParseGatewayHello(exchange.HelloFrame, c.state.token); err != nil {
 		return err
 	}
 	if !exchange.HasResponse {
 		return &GatewayError{Message: "gateway closed before confirming READY"}
 	}
-	return ParseGatewayReady(exchange.ResponseFrame, c.token)
+	return ParseGatewayReady(exchange.ResponseFrame, c.state.token)
 }
 
 func (c *Client) requestPost(ctx context.Context, relativePath string, payload map[string]any) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if c.token.IsZero() {
+	if !c.HasToken() {
 		return nil, &ValidationError{
 			Sentinel: ErrMissingToken,
 			Message:  "You must provide your Discord bot token to make any API requests.",
@@ -425,8 +437,8 @@ func (c *Client) requestPost(ctx context.Context, relativePath string, payload m
 		}
 	}
 
-	reqURL := c.endpoint.BaseURI() + "/" + strings.TrimLeft(relativePath, "/")
-	if !c.endpoint.MatchesRequestURL(reqURL) {
+	reqURL := c.state.endpoint.BaseURI() + "/" + strings.TrimLeft(relativePath, "/")
+	if !c.state.endpoint.MatchesRequestURL(reqURL) {
 		return nil, &CommunicationError{Message: "request URL does not match the configured Discord endpoint"}
 	}
 
@@ -434,7 +446,7 @@ func (c *Client) requestPost(ctx context.Context, relativePath string, payload m
 	if err != nil {
 		return nil, &CommunicationError{Message: "HTTP transport error"}
 	}
-	req.Header.Set("Authorization", "Bot "+c.token.ExposeSecret())
+	req.Header.Set("Authorization", "Bot "+c.state.token.ExposeSecret())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
@@ -442,11 +454,11 @@ func (c *Client) requestPost(ctx context.Context, relativePath string, payload m
 	if err != nil {
 		return nil, err
 	}
-	return DecodeResponse(status, headers, respBody, c.token.ExposeSecret())
+	return DecodeResponse(status, headers, respBody, c.state.token.ExposeSecret())
 }
 
 func (c *Client) doHTTP(req *http.Request) (int, http.Header, []byte, error) {
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.state.httpClient.Do(req)
 	if err != nil {
 		return 0, nil, nil, mapHTTPTransportError(err)
 	}
@@ -466,6 +478,48 @@ func (c *Client) doHTTP(req *http.Request) (int, http.Header, []byte, error) {
 	return resp.StatusCode, resp.Header, body, nil
 }
 
+func sanitizeReturnedGatewayError(err error, token string) error {
+	var gwErr *GatewayError
+	if errors.As(err, &gwErr) && gwErr != nil {
+		if gwErr.HasCloseCode {
+			if code, ok := SanitizeGatewayCloseCode(gwErr.CloseCode, token); ok {
+				return &GatewayError{
+					Message:      fmt.Sprintf("gateway closed connection with code %d", code),
+					CloseCode:    code,
+					HasCloseCode: true,
+				}
+			}
+			return &GatewayError{Message: "unexpected gateway response (details withheld)"}
+		}
+		return &GatewayError{Message: "gateway closed connection before READY"}
+	}
+	var commErr *CommunicationError
+	if errors.As(err, &commErr) && commErr != nil {
+		return &CommunicationError{Message: SanitizeTransportMessage(commErr.Message, token)}
+	}
+	return &CommunicationError{Message: SanitizeTransportMessage(err.Error(), token)}
+}
+
+// String formats c without exposing the bot token or custom endpoint paths.
+// Safe to call directly on a nil *Client, while dereferenced Client values
+// hide fields behind an unexported state pointer.
+func (c *Client) String() string {
+	if c == nil || c.state == nil {
+		return "Client(<nil>)"
+	}
+	return fmt.Sprintf("Client{endpoint:%s, default_gateway:%s, has_token:%t}",
+		c.state.endpoint.SafeSummary(), c.state.defaultGateway.SafeSummary(), !c.state.token.IsZero())
+}
+
+// GoString formats c safely.
+func (c *Client) GoString() string { return c.String() }
+
+// Format writes the redacted client summary for every fmt verb on *Client.
+func (c *Client) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(c.String())) }
+
+// LogValue implements [slog.LogValuer] without exposing secrets.
+func (c *Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
 func mapHTTPTransportError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err) {
 		return &CommunicationError{Message: "request timed out"}
@@ -479,41 +533,6 @@ func mapHTTPTransportError(err error) error {
 	}
 	return &CommunicationError{Message: "HTTP transport error"}
 }
-
-func sanitizeReturnedGatewayError(err error, token string) error {
-	var gwErr *GatewayError
-	if errors.As(err, &gwErr) {
-		if gwErr.HasCloseCode {
-			return &GatewayError{
-				Message:      fmt.Sprintf("gateway closed connection with code %d", gwErr.CloseCode),
-				CloseCode:    gwErr.CloseCode,
-				HasCloseCode: true,
-			}
-		}
-		return &GatewayError{Message: "gateway closed connection before READY"}
-	}
-	var commErr *CommunicationError
-	if errors.As(err, &commErr) {
-		return &CommunicationError{Message: SanitizeTransportMessage(commErr.Message, token)}
-	}
-	return &CommunicationError{Message: SanitizeTransportMessage(err.Error(), token)}
-}
-
-// String formats c without exposing the bot token or custom endpoint paths.
-// Uses a value receiver so formatting both *Client and Client values redacts secrets.
-func (c Client) String() string {
-	return fmt.Sprintf("Client{endpoint:%s, default_gateway:%s, has_token:%t}",
-		c.endpoint.SafeSummary(), c.defaultGateway.SafeSummary(), !c.token.IsZero())
-}
-
-// GoString formats c safely.
-func (c Client) GoString() string { return c.String() }
-
-// Format writes the redacted client summary for every fmt verb on both *Client and Client.
-func (c Client) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(c.String())) }
-
-// LogValue implements [slog.LogValuer] without exposing secrets.
-func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // DecodeResponse decodes a Discord REST API HTTP response fail-closed,
 // redacting token from peer error descriptions.

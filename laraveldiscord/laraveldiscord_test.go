@@ -673,4 +673,30 @@ func TestGateRegressionAdapterProductionGuardAndSetupErrorRedaction(t *testing.T
 	if strings.Contains(res.Stderr, secretCanary) || strings.Contains(res.Stderr, "raw peer error") {
 		t.Fatalf("discord:setup console leaked custom sender error: %q", res.Stderr)
 	}
+
+	// Overlapping close code and typed-nil *GatewayError/*CommunicationError must not leak or panic.
+	numericTokClient, _ := discord.NewClient("4004")
+	overlapClient := newTestClient(t, map[string]string{"DISCORD_BOT_TOKEN": "4004"}, func(c *laraveldiscord.Config) {
+		c.Sender = leakyIdentifySender{
+			Client: numericTokClient,
+			err:    &discord.GatewayError{CloseCode: 4004, HasCloseCode: true},
+		}
+	})
+	overlapRes := overlapClient.Command("discord:setup",
+		laraveltest.Answer("Is the bot already added to your server?", "yes"),
+	).AssertExitCode(1)
+	if strings.Contains(overlapRes.Stderr, "4004") {
+		t.Fatalf("discord:setup leaked overlapping numeric token via close code: %q", overlapRes.Stderr)
+	}
+
+	var typedNilGW *discord.GatewayError
+	nilErrClient := newTestClient(t, map[string]string{"DISCORD_BOT_TOKEN": synthBotToken}, func(c *laraveldiscord.Config) {
+		c.Sender = leakyIdentifySender{
+			Client: tokenizedClient,
+			err:    fmt.Errorf("wrapped typed nil: %w", typedNilGW),
+		}
+	})
+	nilErrClient.Command("discord:setup",
+		laraveltest.Answer("Is the bot already added to your server?", "yes"),
+	).AssertExitCode(1)
 }

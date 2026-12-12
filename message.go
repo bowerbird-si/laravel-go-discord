@@ -297,19 +297,34 @@ func validateJSONValue(v any, depth int) error {
 			return fmt.Errorf("unsupported payload type %T", v)
 		case reflect.Slice, reflect.Array:
 			for i := range rv.Len() {
-				if err := validateJSONValue(rv.Index(i).Interface(), depth+1); err != nil {
-					return err
+				elem := rv.Index(i)
+				if elem.CanInterface() {
+					if err := validateJSONValue(elem.Interface(), depth+1); err != nil {
+						return err
+					}
 				}
 			}
 		case reflect.Map:
 			iter := rv.MapRange()
 			for iter.Next() {
-				if err := validateJSONValue(iter.Value().Interface(), depth+1); err != nil {
-					return err
+				val := iter.Value()
+				if val.CanInterface() {
+					if err := validateJSONValue(val.Interface(), depth+1); err != nil {
+						return err
+					}
+				}
+			}
+		case reflect.Struct:
+			for i := range rv.NumField() {
+				f := rv.Field(i)
+				if f.CanInterface() {
+					if err := validateJSONValue(f.Interface(), depth+1); err != nil {
+						return err
+					}
 				}
 			}
 		case reflect.Pointer:
-			if !rv.IsNil() {
+			if !rv.IsNil() && rv.Elem().CanInterface() {
 				return validateJSONValue(rv.Elem().Interface(), depth+1)
 			}
 		}
@@ -339,14 +354,8 @@ func normalizeJSONNumbers(v any) any {
 		return out
 	case json.Number:
 		s := x.String()
-		if !strings.ContainsAny(s, ".eE") {
-			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-				return i
-			}
-			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
-				return u
-			}
-			return x
+		if exact, ok := parseExactJSONNumberValue(s); ok {
+			return exact
 		}
 		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			return f
@@ -355,6 +364,126 @@ func normalizeJSONNumbers(v any) any {
 	default:
 		return v
 	}
+}
+
+// parseExactJSONNumberValue parses any JSON number that represents an exact
+// integer (including decimal ".0" and scientific notation such as
+// "9007199254740993e0" or "9007199254740993.0") into exact int64 or uint64
+// without ever losing precision through float64.
+func parseExactJSONNumberValue(raw string) (any, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false
+	}
+	if !strings.ContainsAny(s, ".eE") {
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return i, true
+		}
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+			return u, true
+		}
+		return nil, false
+	}
+
+	neg := false
+	rest := s
+	if strings.HasPrefix(rest, "-") {
+		neg = true
+		rest = rest[1:]
+	}
+
+	mantissa := rest
+	expPart := ""
+	hasExp := false
+	if idx := strings.IndexAny(rest, "eE"); idx >= 0 {
+		mantissa = rest[:idx]
+		expPart = rest[idx+1:]
+		hasExp = true
+	}
+
+	intPart := mantissa
+	fracPart := ""
+	if i, f, hasDot := strings.Cut(mantissa, "."); hasDot {
+		intPart = i
+		fracPart = f
+	}
+	if intPart == "" || !allASCIIDigits(intPart) || !allASCIIDigits(fracPart) {
+		return nil, false
+	}
+
+	allDigits := intPart + fracPart
+	trimmedLeading := strings.TrimLeft(allDigits, "0")
+	if trimmedLeading == "" {
+		return int64(0), true
+	}
+
+	sigDigits := strings.TrimRight(trimmedLeading, "0")
+	trailingZeros := int64(len(trimmedLeading) - len(sigDigits))
+	fracLen := int64(len(fracPart))
+
+	var exp int64
+	if hasExp {
+		expNeg := false
+		expDigits := expPart
+		if strings.HasPrefix(expDigits, "-") {
+			expNeg = true
+			expDigits = expDigits[1:]
+		} else if strings.HasPrefix(expDigits, "+") {
+			expDigits = expDigits[1:]
+		}
+		if expDigits == "" || !allASCIIDigits(expDigits) {
+			return nil, false
+		}
+		val, err := strconv.ParseInt(expDigits, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		if expNeg {
+			exp = -val
+		} else {
+			exp = val
+		}
+	}
+
+	if exp < -maxShiftMargin || exp > maxShiftMargin {
+		return nil, false
+	}
+	shift := exp - fracLen + trailingZeros
+	if shift < 0 {
+		return nil, false
+	}
+	if int64(len(sigDigits))+shift > 20 {
+		return nil, false
+	}
+
+	var mag uint64
+	for i := range len(sigDigits) {
+		d := uint64(sigDigits[i] - '0')
+		if mag > (math.MaxUint64-d)/10 {
+			return nil, false
+		}
+		mag = mag*10 + d
+	}
+	for range shift {
+		if mag > math.MaxUint64/10 {
+			return nil, false
+		}
+		mag *= 10
+	}
+
+	if neg {
+		if mag == uint64(math.MaxInt64)+1 {
+			return int64(math.MinInt64), true
+		}
+		if mag > math.MaxInt64 {
+			return nil, false
+		}
+		return -int64(mag), true
+	}
+	if mag <= math.MaxInt64 {
+		return int64(mag), true
+	}
+	return mag, true
 }
 
 type cloneVisitKey struct {
@@ -456,7 +585,7 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 			seen[key] = out.Interface()
 			iter := rv.MapRange()
 			for iter.Next() {
-				kVal := reflect.ValueOf(deepCloneAnySeen(iter.Key().Interface(), seen))
+				kVal := cloneReflectValue(iter.Key(), seen)
 				elemVal := cloneReflectValue(iter.Value(), seen)
 				out.SetMapIndex(kVal, elemVal)
 			}
@@ -484,6 +613,17 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 				out.Index(i).Set(cloneReflectValue(rv.Index(i), seen))
 			}
 			return out.Interface()
+		case reflect.Struct:
+			out := reflect.New(rv.Type()).Elem()
+			out.Set(rv)
+			for i := range rv.NumField() {
+				dst := out.Field(i)
+				src := rv.Field(i)
+				if dst.CanSet() && src.CanInterface() {
+					dst.Set(cloneReflectValue(src, seen))
+				}
+			}
+			return out.Interface()
 		case reflect.Pointer:
 			if rv.IsNil() {
 				return v
@@ -494,7 +634,11 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 			}
 			out := reflect.New(rv.Type().Elem())
 			seen[key] = out.Interface()
-			out.Elem().Set(cloneReflectValue(rv.Elem(), seen))
+			if rv.Elem().CanInterface() {
+				out.Elem().Set(cloneReflectValue(rv.Elem(), seen))
+			} else {
+				out.Elem().Set(rv.Elem())
+			}
 			return out.Interface()
 		default:
 			return v
@@ -503,12 +647,16 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 }
 
 func cloneReflectValue(rv reflect.Value, seen map[cloneVisitKey]any) reflect.Value {
-	if !rv.IsValid() {
+	if !rv.IsValid() || !rv.CanInterface() {
 		return rv
 	}
 	cloned := deepCloneAnySeen(rv.Interface(), seen)
 	if cloned == nil {
 		return reflect.Zero(rv.Type())
 	}
-	return reflect.ValueOf(cloned)
+	cv := reflect.ValueOf(cloned)
+	if cv.Type().AssignableTo(rv.Type()) {
+		return cv
+	}
+	return rv
 }
