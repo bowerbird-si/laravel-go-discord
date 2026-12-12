@@ -604,3 +604,73 @@ func TestSetupCommandLiveV10GatewayHandshakeAndFallback(t *testing.T) {
 		}
 	})
 }
+
+type tokenlessWrapperSender struct {
+	*discord.Client
+}
+
+type leakyIdentifySender struct {
+	*discord.Client
+	err error
+}
+
+func (s leakyIdentifySender) IdentifyAt(context.Context, discord.GatewayEndpoint, discord.GatewayIdentifyProperties) error {
+	return s.err
+}
+
+func (s leakyIdentifySender) IdentifyGateway(context.Context, discord.GatewayIdentifyProperties) (discord.GatewayResolution, error) {
+	return discord.GatewayResolution{}, s.err
+}
+
+// TestGateRegressionAdapterProductionGuardAndSetupErrorRedaction verifies:
+// 1. Production rejects ANY custom Config.Sender whose HasToken() is false.
+// 2. Custom Config.Sender errors returned during discord:setup are sanitized fail-closed.
+func TestGateRegressionAdapterProductionGuardAndSetupErrorRedaction(t *testing.T) {
+	tokenlessClient, err := discord.NewClientWithToken(discord.BotToken{})
+	if err != nil {
+		t.Fatalf("NewClientWithToken: %v", err)
+	}
+
+	_, err = laravel.New(laravel.Options{
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV": "production",
+			"APP_KEY": "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		}),
+		Packages: []laravel.Package{
+			laraveldiscord.New(func(c *laraveldiscord.Config) {
+				c.Sender = tokenlessWrapperSender{Client: tokenlessClient}
+			}),
+		},
+	})
+	if !errors.Is(err, discord.ErrMissingToken) {
+		t.Fatalf("production accepted tokenless custom sender wrapper: got %v, want ErrMissingToken", err)
+	}
+
+	const secretCanary = "CANARY-SETUP-SECRET-112233"
+	tokenizedClient, err := discord.NewClient(secretCanary)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	leaky := leakyIdentifySender{
+		Client: tokenizedClient,
+		err:    fmt.Errorf("raw peer error containing %s and extra details", secretCanary),
+	}
+	client := newTestClient(t, map[string]string{
+		"DISCORD_BOT_TOKEN": secretCanary,
+	}, func(c *laraveldiscord.Config) {
+		c.Sender = leaky
+	})
+
+	// Service.IdentifyAt must sanitize untrusted sender error.
+	if idErr := laraveldiscord.From(client.Context()).IdentifyAt(client.Context(), discord.DefaultGatewayEndpoint(), discord.DefaultGatewayIdentifyProperties()); idErr == nil || strings.Contains(idErr.Error(), secretCanary) {
+		t.Fatalf("Service.IdentifyAt leaked custom sender error: %v", idErr)
+	}
+
+	// discord:setup console stderr/stdout must never contain secretCanary or raw peer text.
+	res := client.Command("discord:setup",
+		laraveltest.Answer("Is the bot already added to your server?", "yes"),
+	).AssertExitCode(1)
+	if strings.Contains(res.Stderr, secretCanary) || strings.Contains(res.Stderr, "raw peer error") {
+		t.Fatalf("discord:setup console leaked custom sender error: %q", res.Stderr)
+	}
+}

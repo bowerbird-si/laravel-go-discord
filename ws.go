@@ -195,6 +195,12 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 	}
 	defer closeConn()
 
+	stopCancel := context.AfterFunc(opCtx, func() {
+		_ = conn.SetDeadline(time.Now())
+		closeConn()
+	})
+	defer stopCancel()
+
 	if deadline, ok := opCtx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
@@ -203,13 +209,19 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 	var writeMu sync.Mutex
 
 	if err := performHTTPUpgrade(br, conn, u, host, port, secure); err != nil {
-		return GatewayExchange{}, mapGatewayIOError(opCtx, err)
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
+	}
+	if err := opCtx.Err(); err != nil {
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
 	}
 
 	// Step 1: Read OP 10 Hello and validate heartbeat_interval BEFORE sending credentials.
 	helloFrame, err := readNextTextFrame(br, conn, &writeMu)
 	if err != nil {
-		return GatewayExchange{}, mapGatewayIOError(opCtx, err)
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
+	}
+	if err := opCtx.Err(); err != nil {
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
 	}
 
 	heartbeatInterval, helloErr := ParseGatewayHello(helloFrame, BotToken{})
@@ -223,14 +235,18 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 		}, nil
 	}
 
+	// Re-check cancellation immediately before transmitting credentials.
+	if err := opCtx.Err(); err != nil {
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, err)
+	}
+
 	// Step 2: Send masked OP 2 Identify frame (zero logging, buffer wiped after write).
 	writeMu.Lock()
 	writeErr := writeMaskedFrameLocked(conn, 0x1, identifyPayload)
 	writeMu.Unlock()
 	if writeErr != nil {
-		return GatewayExchange{}, mapGatewayIOError(opCtx, writeErr)
+		return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, writeErr)
 	}
-
 	// Step 3: Wait for post-Identify response while servicing OP 1 heartbeat
 	// requests and periodic heartbeat ticks until opCtx expires.
 	type frameResult struct {
@@ -264,28 +280,31 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 	defer ticker.Stop()
 
 	var (
-		hasSeq  bool
-		lastSeq uint64
+		hasSeq                 bool
+		lastSeq                uint64
+		peerIntermediateFrames int
 	)
 
-	for i := 0; i <= maxIntermediateFrames; i++ {
+	for {
 		select {
 		case <-opCtx.Done():
 			stopReader()
-			return GatewayExchange{}, &CommunicationError{Message: "gateway identify timed out"}
+			return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, opCtx.Err())
 
 		case <-ticker.C:
+			// Local periodic heartbeat ticks do not consume the peer's intermediate frame allowance.
 			writeMu.Lock()
 			hbErr := writeHeartbeatLocked(conn, hasSeq, lastSeq)
 			writeMu.Unlock()
 			if hbErr != nil {
 				stopReader()
-				return GatewayExchange{}, mapGatewayIOError(opCtx, hbErr)
+				return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, hbErr)
 			}
+
 		case res := <-framesCh:
 			if res.err != nil {
 				stopReader()
-				return GatewayExchange{}, mapGatewayIOError(opCtx, res.err)
+				return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, res.err)
 			}
 
 			var obj map[string]json.RawMessage
@@ -298,16 +317,32 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 				}
 				if op, ok := parseStrictInt64(obj["op"]); ok {
 					if op == 1 {
+						peerIntermediateFrames++
+						if peerIntermediateFrames > maxIntermediateFrames {
+							writeMu.Lock()
+							_ = writeMaskedCloseLocked(conn, 1000)
+							writeMu.Unlock()
+							stopReader()
+							return GatewayExchange{}, &CommunicationError{Message: "gateway sent too many control frames before replying"}
+						}
 						writeMu.Lock()
 						hbErr := writeHeartbeatLocked(conn, hasSeq, lastSeq)
 						writeMu.Unlock()
 						if hbErr != nil {
 							stopReader()
-							return GatewayExchange{}, mapGatewayIOError(opCtx, hbErr)
+							return GatewayExchange{}, mapGatewayIOError(ctx, opCtx, hbErr)
 						}
 						continue
 					}
 					if op == 11 {
+						peerIntermediateFrames++
+						if peerIntermediateFrames > maxIntermediateFrames {
+							writeMu.Lock()
+							_ = writeMaskedCloseLocked(conn, 1000)
+							writeMu.Unlock()
+							stopReader()
+							return GatewayExchange{}, &CommunicationError{Message: "gateway sent too many control frames before replying"}
+						}
 						continue
 					}
 				}
@@ -324,12 +359,6 @@ func (t *WebSocketGatewayTransport) IdentifyHandshake(
 			}, nil
 		}
 	}
-
-	writeMu.Lock()
-	_ = writeMaskedCloseLocked(conn, 1000)
-	writeMu.Unlock()
-	stopReader()
-	return GatewayExchange{}, &CommunicationError{Message: "gateway sent too many control frames before replying"}
 }
 
 func performHTTPUpgrade(br *bufio.Reader, w io.Writer, u *url.URL, host string, port uint16, secure bool) error {
@@ -423,11 +452,11 @@ func validateHTTPUpgradeResponse(headerBytes []byte, wsKey string) error {
 		if line == "" {
 			return &CommunicationError{Message: "Discord gateway WebSocket error"}
 		}
-		name, value, ok := strings.Cut(line, ":")
-		if !ok || name == "" || strings.ContainsAny(name, " \t\r\n") {
+		name, rawValue, ok := strings.Cut(line, ":")
+		if !ok || !isHTTPToken(name) || !isValidHTTPFieldValue(rawValue) {
 			return &CommunicationError{Message: "Discord gateway WebSocket error"}
 		}
-		value = strings.TrimSpace(value)
+		value := strings.Trim(rawValue, " \t")
 		switch strings.ToLower(name) {
 		case "sec-websocket-extensions", "sec-websocket-protocol":
 			// Client offered no extensions or subprotocols; reject unsolicited selections (RFC 6455 §4.1).
@@ -438,7 +467,7 @@ func validateHTTPUpgradeResponse(headerBytes []byte, wsKey string) error {
 			}
 		case "connection":
 			for _, tok := range strings.Split(value, ",") {
-				if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				if strings.EqualFold(strings.Trim(tok, " \t"), "upgrade") {
 					hasConnection = true
 					break
 				}
@@ -461,15 +490,51 @@ func validateHTTPUpgradeResponse(headerBytes []byte, wsKey string) error {
 }
 
 func parseHTTPUpgradeStatus(statusLine string) (int, error) {
-	fields := strings.Fields(statusLine)
-	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/1.") {
+	if !isValidHTTPFieldValue(statusLine) {
 		return 0, &CommunicationError{Message: "Discord gateway WebSocket error"}
 	}
-	code, err := strconv.Atoi(fields[1])
+	version, rest, ok := strings.Cut(statusLine, " ")
+	if !ok || (version != "HTTP/1.1" && version != "HTTP/1.0") {
+		return 0, &CommunicationError{Message: "Discord gateway WebSocket error"}
+	}
+	codeStr, _, _ := strings.Cut(rest, " ")
+	if len(codeStr) != 3 || !allASCIIDigits(codeStr) {
+		return 0, &CommunicationError{Message: "Discord gateway WebSocket error"}
+	}
+	code, err := strconv.Atoi(codeStr)
 	if err != nil || code < 100 || code > 999 {
 		return 0, &CommunicationError{Message: "Discord gateway WebSocket error"}
 	}
 	return code, nil
+}
+
+func isHTTPToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		b := s[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+			continue
+		}
+		switch b {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isValidHTTPFieldValue(s string) bool {
+	for i := range len(s) {
+		b := s[i]
+		if (b < 0x20 && b != '\t') || b == 0x7F {
+			return false
+		}
+	}
+	return true
 }
 
 func readNextTextFrame(br io.Reader, w io.Writer, writeMu *sync.Mutex) (string, error) {
@@ -686,9 +751,12 @@ func writeHeartbeatLocked(w io.Writer, hasSeq bool, seq uint64) error {
 	return writeMaskedFrameLocked(w, 0x1, []byte(payload))
 }
 
-func mapGatewayIOError(ctx context.Context, err error) error {
+func mapGatewayIOError(callerCtx, opCtx context.Context, err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(callerCtx.Err(), context.Canceled) {
+		return &CommunicationError{Message: "gateway identify canceled"}
 	}
 	var gwErr *GatewayError
 	if errors.As(err, &gwErr) {
@@ -698,7 +766,7 @@ func mapGatewayIOError(ctx context.Context, err error) error {
 	if errors.As(err, &commErr) {
 		return commErr
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err) {
+	if errors.Is(opCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err) {
 		return &CommunicationError{Message: "gateway identify timed out"}
 	}
 	return &CommunicationError{Message: "Discord gateway closed the connection before replying"}

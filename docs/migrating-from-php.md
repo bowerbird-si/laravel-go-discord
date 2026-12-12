@@ -83,8 +83,9 @@ func (DeployFinished) Messages(_ *DeployTeam) (notification.Messages, error) {
 
 ## Deliberate divergences (`parity.toml`)
 
-Two non-core setup abilities deliberately differ from PHP 1.8.0:
+Three abilities deliberately differ from PHP 1.8.0:
 
+- **No-route message-building order (`channel.skip_without_route`):** PHP's `DiscordChannel::send()` inspects the recipient route before calling `toDiscord()`. In Laravel for Go v0.3.0, `notification.Notifier` invokes `Notification.Messages(notifiable)` once to collect payloads for all channels before checking each channel's route; returning a zero `Route` skips Discord delivery cleanly with zero HTTP requests.
 - **WebSocket factory (`setup.get_socket`):** Instead of a subclassable `SetupCommand::getSocket($gateway)` method returning `WebSocket\Client`, Go injects the `discord.GatewayTransport` interface with a built-in, zero-logging pure-stdlib RFC 6455 `WebSocketGatewayTransport`.
 - **Gateway v10 `Hello -> Identify -> READY` (`setup.gateway_identify`):** PHP sends a legacy OP 2 Identify frame (without `intents`, using `$`-prefixed properties) before reading and treats OP 10 `Hello` as success. Because Discord sends `Hello` before authenticating the token, PHP can exit `0` for a revoked token. Go connects with `?v=10&encoding=json`, reads OP 10 `Hello` and validates `d.heartbeat_interval` first, sends OP 2 `Identify` with `intents: 0` and `os`/`browser`/`device` properties, services OP 1 heartbeats, and requires OP 0 `READY` (failing on auth close code `4004`, OP 9 `Invalid Session`, or timeout).
 

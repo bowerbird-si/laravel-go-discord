@@ -101,8 +101,8 @@ func buildService(cfg Config, env config.Environment) (*Service, error) {
 		if isTestFake(cfg.Sender) {
 			return nil, errors.New("a testing fake cannot be installed in production")
 		}
-		if dc, ok := cfg.Sender.(*discord.Client); ok && !dc.HasToken() {
-			return nil, fmt.Errorf("default discord client has no bot token configured in production: %w", discord.ErrMissingToken)
+		if cfg.Sender != nil && !cfg.Sender.HasToken() {
+			return nil, fmt.Errorf("configured discord sender has no bot token in production: %w", discord.ErrMissingToken)
 		}
 	}
 
@@ -126,8 +126,8 @@ func buildService(cfg Config, env config.Environment) (*Service, error) {
 		env:            env,
 		endpoint:       ep,
 		defaultGateway: gw,
+		token:          cfg.Token,
 	}
-
 	switch {
 	case cfg.Sender != nil:
 		svc.sender = cfg.Sender

@@ -126,7 +126,12 @@ func ParseEndpoint(raw string) (Endpoint, error) {
 			Reason:   "it must not contain an IPv6 zone identifier",
 		}
 	}
-
+	if !isValidASCIIHostname(hostname) {
+		return Endpoint{}, &EndpointError{
+			Sentinel: ErrInvalidEndpoint,
+			Reason:   "host must be a valid ASCII hostname or IP address",
+		}
+	}
 	portNum, explicitPort, err := parsePortForScheme(u.Port(), scheme)
 	if err != nil {
 		return Endpoint{}, &EndpointError{
@@ -365,7 +370,12 @@ func ParseGatewayEndpoint(raw string) (GatewayEndpoint, error) {
 			Reason:   "it must not contain an IPv6 zone identifier",
 		}
 	}
-
+	if !isValidASCIIHostname(hostname) {
+		return GatewayEndpoint{}, &EndpointError{
+			Sentinel: ErrInvalidGatewayEndpoint,
+			Reason:   "host must be a valid ASCII hostname or IP address",
+		}
+	}
 	portNum, explicitPort, err := parsePortForScheme(u.Port(), scheme)
 	if err != nil {
 		return GatewayEndpoint{}, &EndpointError{
@@ -550,6 +560,37 @@ func IsLoopbackEndpoint(rawURL string) bool {
 	return isNumericLoopbackHost(host)
 }
 
+func isValidASCIIHostname(host string) bool {
+	if host == "" {
+		return false
+	}
+	hasColon := false
+	for i := range len(host) {
+		b := host[i]
+		if b >= 0x80 {
+			return false
+		}
+		valid := (b >= 'a' && b <= 'z') ||
+			(b >= 'A' && b <= 'Z') ||
+			(b >= '0' && b <= '9') ||
+			b == '.' || b == '-' || b == ':'
+		if !valid {
+			return false
+		}
+		if b == ':' {
+			hasColon = true
+		}
+	}
+	if hasColon {
+		_, err := netip.ParseAddr(host)
+		return err == nil
+	}
+	if strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+		return false
+	}
+	return true
+}
+
 func isNumericLoopbackHost(host string) bool {
 	if strings.ContainsRune(host, '%') {
 		return false
@@ -558,12 +599,11 @@ func isNumericLoopbackHost(host string) bool {
 	if err != nil {
 		return false
 	}
-	if addr.Zone() != "" {
+	if addr.Zone() != "" || addr.Is4In6() {
 		return false
 	}
 	return addr.IsLoopback()
 }
-
 func isDiscordRESTDomain(host string) bool {
 	normalized := strings.TrimSuffix(strings.ToLower(host), ".")
 	return normalized == "discord.com" ||

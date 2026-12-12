@@ -71,10 +71,10 @@ func (*SetupCommand) Run(ctx context.Context, c *console.Console) error {
 	c.Warnf("Connecting to '%s'...", resolution.Endpoint.SafeSummary())
 
 	if err := svc.IdentifyAt(ctx, resolution.Endpoint, discord.DefaultGatewayIdentifyProperties()); err != nil {
-		c.Errorf("Discord responded with an error while trying to identify the bot: %s", err.Error())
+		safeErr := sanitizeUntrustedGatewayError(err, svc.token.ExposeSecret())
+		c.Errorf("Discord responded with an error while trying to identify the bot: %s", safeErr.Error())
 		return console.Exit(1)
 	}
-
 	c.Info("Your bot has been identified by Discord and can now send API requests!")
 	return nil
 }

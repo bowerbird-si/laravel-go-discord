@@ -25,6 +25,7 @@ type Service struct {
 	env            config.Environment
 	endpoint       discord.Endpoint
 	defaultGateway discord.GatewayEndpoint
+	token          discord.BotToken
 	sender         discord.Sender
 	configErr      error
 
@@ -149,7 +150,11 @@ func (s *Service) IdentifyGateway(ctx context.Context, props discord.GatewayIden
 	if err != nil {
 		return discord.GatewayResolution{}, err
 	}
-	return sender.IdentifyGateway(ctx, props)
+	res, err := sender.IdentifyGateway(ctx, props)
+	if err != nil {
+		return discord.GatewayResolution{}, s.sanitizeIdentifyError(sender, err)
+	}
+	return res, nil
 }
 
 // IdentifyAt runs the Discord Gateway v10 `Hello -> Identify -> READY`
@@ -159,7 +164,79 @@ func (s *Service) IdentifyAt(ctx context.Context, endpoint discord.GatewayEndpoi
 	if err != nil {
 		return err
 	}
-	return sender.IdentifyAt(ctx, endpoint, props)
+	if err := sender.IdentifyAt(ctx, endpoint, props); err != nil {
+		return s.sanitizeIdentifyError(sender, err)
+	}
+	return nil
+}
+
+func (s *Service) sanitizeIdentifyError(sender discord.Sender, err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := sender.(*discord.Client); ok {
+		return err
+	}
+	return sanitizeUntrustedGatewayError(err, s.token.ExposeSecret())
+}
+
+func sanitizeUntrustedGatewayError(err error, token string) error {
+	if errors.Is(err, discord.ErrMissingToken) {
+		return &discord.ValidationError{
+			Sentinel: discord.ErrMissingToken,
+			Message:  "You must provide your Discord bot token to make any API requests.",
+		}
+	}
+	var gwErr *discord.GatewayError
+	if errors.As(err, &gwErr) {
+		if gwErr.HasCloseCode {
+			return &discord.GatewayError{
+				Message:      fmt.Sprintf("gateway closed connection with code %d", gwErr.CloseCode),
+				CloseCode:    gwErr.CloseCode,
+				HasCloseCode: true,
+			}
+		}
+		if isSafeGatewayDiagnostic(gwErr.Message, token) {
+			return &discord.GatewayError{Message: gwErr.Message}
+		}
+		return &discord.GatewayError{Message: "unexpected gateway response (details withheld)"}
+	}
+	var commErr *discord.CommunicationError
+	if errors.As(err, &commErr) {
+		return &discord.CommunicationError{Message: discord.SanitizeTransportMessage(commErr.Message, token)}
+	}
+	return &discord.CommunicationError{Message: discord.SanitizeTransportMessage(err.Error(), token)}
+}
+
+func isSafeGatewayDiagnostic(msg, token string) bool {
+	switch msg {
+	case "gateway closed before confirming READY",
+		"gateway closed connection before READY",
+		"gateway rejected session (OP 9 Invalid Session)",
+		"gateway dispatched unexpected event instead of READY",
+		"gateway Hello frame missing valid heartbeat_interval",
+		"gateway hello frame exceeded size limit",
+		"gateway response frame exceeded size limit",
+		"unexpected gateway response (details withheld)":
+		return true
+	}
+	const prefix = "unexpected gateway opcode "
+	if len(msg) > len(prefix) && msg[:len(prefix)] == prefix {
+		rest := msg[len(prefix):]
+		if len(rest) >= 1 && len(rest) <= 4 {
+			allDigits := true
+			for i := range len(rest) {
+				if rest[i] < '0' || rest[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits && (token == "" || discord.RedactToken(msg, token) == msg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // InstallFake installs an in-memory [*discordtest.Fake] on s so Discord calls

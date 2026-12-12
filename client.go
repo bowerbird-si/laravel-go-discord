@@ -46,14 +46,15 @@ type Sender interface {
 type ClientOption func(*clientOptions) error
 
 type clientOptions struct {
-	endpoint         Endpoint
-	hasEndpoint      bool
-	defaultGateway   GatewayEndpoint
-	hasGateway       bool
-	httpClient       *http.Client
-	gatewayTransport GatewayTransport
-	timeout          time.Duration
-	connectTimeout   time.Duration
+	endpoint           Endpoint
+	hasEndpoint        bool
+	defaultGateway     GatewayEndpoint
+	hasGateway         bool
+	httpClient         *http.Client
+	gatewayTransport   GatewayTransport
+	timeout            time.Duration
+	hasExplicitTimeout bool
+	connectTimeout     time.Duration
 }
 
 // WithEndpoint configures a custom validated REST API base [Endpoint].
@@ -108,6 +109,7 @@ func WithTimeout(d time.Duration) ClientOption {
 			}
 		}
 		o.timeout = d
+		o.hasExplicitTimeout = true
 		return nil
 	}
 }
@@ -169,7 +171,7 @@ func NewClientWithToken(token BotToken, opts ...ClientOption) (*Client, error) {
 		}
 	}
 
-	hc := buildHardenedHTTPClient(cfg.httpClient, cfg.endpoint, cfg.timeout, cfg.connectTimeout)
+	hc := buildHardenedHTTPClient(cfg.httpClient, cfg.endpoint, cfg.timeout, cfg.hasExplicitTimeout, cfg.connectTimeout)
 	gt := cfg.gatewayTransport
 	if gt == nil {
 		gt = NewWebSocketGatewayTransport(
@@ -187,33 +189,36 @@ func NewClientWithToken(token BotToken, opts ...ClientOption) (*Client, error) {
 	}, nil
 }
 
-func buildHardenedHTTPClient(custom *http.Client, ep Endpoint, timeout, connectTimeout time.Duration) *http.Client {
+func buildHardenedHTTPClient(custom *http.Client, ep Endpoint, timeout time.Duration, hasExplicitTimeout bool, connectTimeout time.Duration) *http.Client {
 	noRedirect := func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
 	if custom != nil {
 		cloned := *custom
 		cloned.CheckRedirect = noRedirect
+		if hasExplicitTimeout || cloned.Timeout <= 0 {
+			cloned.Timeout = timeout
+		}
 		return &cloned
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{
-		Timeout:   connectTimeout,
-		KeepAlive: 30 * time.Second,
-	}).DialContext
-	if transport.TLSClientConfig == nil {
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	} else {
-		tlsCfg := transport.TLSClientConfig.Clone()
-		if tlsCfg.MinVersion < tls.VersionTLS12 {
-			tlsCfg.MinVersion = tls.VersionTLS12
-		}
-		transport.TLSClientConfig = tlsCfg
-	}
+	proxyFunc := http.ProxyFromEnvironment
 	if ep.IsLoopbackHTTP() {
 		// Prevent ambient HTTP_PROXY from intercepting local loopback mock servers.
-		transport.Proxy = nil
+		proxyFunc = nil
+	}
+	transport := &http.Transport{
+		Proxy: proxyFunc,
+		DialContext: (&net.Dialer{
+			Timeout:   connectTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   connectTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 
 	return &http.Client{
@@ -495,22 +500,20 @@ func sanitizeReturnedGatewayError(err error, token string) error {
 }
 
 // String formats c without exposing the bot token or custom endpoint paths.
-func (c *Client) String() string {
-	if c == nil {
-		return "Client(<nil>)"
-	}
+// Uses a value receiver so formatting both *Client and Client values redacts secrets.
+func (c Client) String() string {
 	return fmt.Sprintf("Client{endpoint:%s, default_gateway:%s, has_token:%t}",
 		c.endpoint.SafeSummary(), c.defaultGateway.SafeSummary(), !c.token.IsZero())
 }
 
 // GoString formats c safely.
-func (c *Client) GoString() string { return c.String() }
+func (c Client) GoString() string { return c.String() }
 
-// Format writes the redacted client summary for every fmt verb.
-func (c *Client) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(c.String())) }
+// Format writes the redacted client summary for every fmt verb on both *Client and Client.
+func (c Client) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(c.String())) }
 
 // LogValue implements [slog.LogValuer] without exposing secrets.
-func (c *Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
+func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // DecodeResponse decodes a Discord REST API HTTP response fail-closed,
 // redacting token from peer error descriptions.
@@ -562,14 +565,13 @@ func DecodeResponse(status int, headers http.Header, body []byte, token string) 
 		}
 	}
 
-	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil || parsed == nil {
+	parsed, err := decodeJSONObjectExact(body)
+	if err != nil || parsed == nil {
 		return nil, &ResponseError{
 			Sentinel: ErrInvalidResponse,
 			Message:  "response body was not a JSON object",
 		}
 	}
-
 	if rawCode, exists := rawObj["code"]; exists {
 		code, hasErrCode, err := parseRawAPIErrorCode(rawCode)
 		if err != nil {
@@ -604,9 +606,9 @@ func DecodeHTTPError(status int, headers http.Header, body []byte, token string)
 		}
 	}
 
-	var parsed map[string]any
 	var rawObj map[string]json.RawMessage
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	parsed, err := decodeJSONObjectExact(body)
+	if err != nil {
 		parsed = nil
 	} else {
 		_ = json.Unmarshal(body, &rawObj)
@@ -667,6 +669,10 @@ func ParseRetryAfter(headers http.Header, body map[string]any) (time.Duration, b
 				if d, ok := boundedSecsToDuration(float64(v)); ok {
 					return d, true
 				}
+			case uint64:
+				if d, ok := boundedSecsToDuration(float64(v)); ok {
+					return d, true
+				}
 			case json.Number:
 				if f, err := v.Float64(); err == nil {
 					if d, ok := boundedSecsToDuration(f); ok {
@@ -686,6 +692,23 @@ func ParseRetryAfter(headers http.Header, body map[string]any) (time.Duration, b
 		}
 	}
 	return 0, false
+}
+
+func decodeJSONObjectExact(body []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing data in JSON object")
+	}
+	if obj == nil {
+		return nil, errors.New("JSON value is not an object")
+	}
+	return normalizeJSONNumbers(obj).(map[string]any), nil
 }
 
 func boundedSecsToDuration(secs float64) (time.Duration, bool) {

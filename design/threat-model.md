@@ -44,10 +44,10 @@ user-supplied message content and snowflake identifiers, and environment configu
   `ErrTokenNotSerializable`, and compares equal-length token bytes with
   `crypto/subtle.ConstantTimeCompare` (`Equal`).
 - `laraveldiscord.Config` reads `DISCORD_BOT_TOKEN` and `DISCORD_TOKEN` via raw string env reads
-  so parse errors never echo the token. `Config`, `Service`, `Client`, `Endpoint`,
-  `GatewayEndpoint`, `GatewayExchange`, and `discordtest.GatewayIdentifyRecord` redact tokens,
-  custom URL paths, query strings, headers, and bodies across `String`, `GoString`, `Format`, and
-  `LogValue`.
+  so parse errors never echo the token. `Config`, `Service`, `Client` (both pointer and value
+  forms), `Endpoint`, `GatewayEndpoint`, `GatewayExchange`, and
+  `discordtest.GatewayIdentifyRecord` redact tokens, custom URL paths, query strings, headers,
+  and bodies across `String`, `GoString`, `Format`, and `LogValue`.
 - `WebSocketGatewayTransport` performs zero logging of frame payloads or close reasons and wipes
   masked Identify buffers with `clear(...)` immediately after writing.
 - Lower-level HTTP and network errors are mapped to fixed local diagnostics so raw peer text or
@@ -59,20 +59,24 @@ user-supplied message content and snowflake identifiers, and environment configu
   diagnostics. `RedactToken` redacts exact/case-insensitive token occurrences and three-segment
   Discord token shapes (including adjacent sentence punctuation) and fails closed to `[redacted]`
   when percent-bearing input decodes to credential text.
-- `SanitizeGatewayError` enforces `MaxGatewayFrameBytes` before JSON parsing and emits only the
-  integer `"op"` opcode or a fixed withheld message.
-
+- `SanitizeGatewayError` enforces `MaxGatewayFrameBytes` before JSON parsing, parses `"op"` with
+  strict integer validation (rejecting JSON `null` and out-of-range values outside `0..=4999`),
+  checks token overlap, and emits only the safe opcode or a fixed withheld message.
+- `laraveldiscord.Service.IdentifyAt` / `IdentifyGateway` and `SetupCommand` sanitize errors
+  returned by custom `Config.Sender` implementations fail-closed before returning or printing to
+  the console.
 ### Snowflake, endpoint, and gateway handshake validation
 
 - `ParseSnowflake` enforces `1..=20` ASCII decimal digits parsing to a non-zero `uint64` on
   construction and JSON/text unmarshaling. Every channel ID (`POST /channels/{id}/messages`), user
   ID (`POST /users/@me/channels`), DM channel response `id`, and `discord:setup` OAuth client ID
   is validated as a `Snowflake`.
-- `ParseEndpoint`, `Endpoint.MatchesRequestURL`, and `ParseGatewayEndpoint` reject non-HTTPS /
-  non-WSS schemes outside numeric loopback IPs (`127.0.0.0/8` or `::1` with no zone; hostnames
-  such as `localhost` are rejected on cleartext), userinfo, fragments, raw and percent-encoded
-  `.`/`..` path segments before URL normalization, whitespace, and control characters.
-- Outbound HTTP requests verify the final request URL against `Endpoint.MatchesRequestURL`,
+- `ParseEndpoint`, `Endpoint.MatchesRequestURL`, and `ParseGatewayEndpoint` require ASCII
+  hostnames (rejecting Unicode IDNA confusables), reject non-HTTPS / non-WSS schemes outside
+  numeric loopback IPs (`127.0.0.0/8` or `::1` with no IPv6 zone and no IPv4-mapped IPv6
+  literals; hostnames such as `localhost` are rejected on cleartext), userinfo, fragments, raw
+  and percent-encoded `.`/`..` path segments before URL normalization, whitespace, and control
+  characters.
   allowing only `channels/<snowflake>/messages`, `users/@me/channels`, and `gateway`.
 - HTTP redirects are disabled (`CheckRedirect` returns `http.ErrUseLastResponse`) and `3xx`
   responses fail with `CommunicationError` so `Authorization: Bot <token>` is never forwarded to
@@ -83,12 +87,13 @@ user-supplied message content and snowflake identifiers, and environment configu
   single trailing DNS root dot on `discord.com`, `*.discord.com`, `discordapp.com`, and
   `*.discordapp.com`, and `ParseDiscoveredGateway` restricts discovered gateways for those
   endpoints to `wss://` on `discord.gg` or `*.discord.gg`.
-- `WebSocketGatewayTransport` reads OP 10 (`Hello`) and validates `d.heartbeat_interval`
-  (`1..=600000` ms) before sending OP 2 (`Identify`, with `intents: 0` and Gateway v10
-  properties), services OP 1 heartbeat requests and periodic heartbeat ticks, and `Client`
-  requires OP 0 (`READY`), rejecting close codes such as `4004`, OP 9 (`Invalid Session`),
-  unexpected opcodes, and timeouts.
-
+- `WebSocketGatewayTransport` binds caller context cancellation directly to the socket lifetime
+  (`context.AfterFunc`), checks cancellation immediately before writing credentials, reads OP 10
+  (`Hello`) and validates `d.heartbeat_interval` (`1..=600000` ms) before sending OP 2
+  (`Identify`, with `intents: 0` and Gateway v10 properties), services OP 1 heartbeat requests
+  and periodic heartbeat ticks (counting peer intermediate frames separately from local timer
+  ticks), and `Client` requires OP 0 (`READY`), rejecting close codes such as `4004`, OP 9
+  (`Invalid Session`), unexpected opcodes, and timeouts.
 ### Response and frame bounds
 
 - `Client` reads HTTP bodies through `io.LimitReader(body, MaxResponseBytes+1)` and returns
@@ -98,20 +103,21 @@ user-supplied message content and snowflake identifiers, and environment configu
 - `DecodeResponse` parses 2xx `"code"` fields from `json.RawMessage` using exact decimal integer
   arithmetic (no `float64` conversion) and rejects negative, fractional, non-numeric, or
   out-of-range values with `ErrInvalidResponse`.
-- `WebSocketGatewayTransport` caps upgrade headers at `MaxHandshakeHeaderBytes` (8 KiB), rejects
-  unsolicited `Sec-WebSocket-Protocol`/`Sec-WebSocket-Extensions`, duplicate
-  `Sec-WebSocket-Accept`, malformed header lines, RSV bits, masked server frames, and non-minimal
-  16-bit/64-bit frame lengths, caps frames and reassembled messages at `MaxGatewayFrameBytes`
-  (64 KiB) and intermediate control/heartbeat frames at 8, enforces TLS 1.2+, and honors context
-  deadlines and connect/overall timeouts.
+- `WebSocketGatewayTransport` caps upgrade headers at `MaxHandshakeHeaderBytes` (8 KiB), enforces
+  strict `HTTP/1.0` / `HTTP/1.1` 3-digit status lines, RFC 9110 header field-name tokens, and
+  control-byte rejection across all header lines, rejects unsolicited
+  `Sec-WebSocket-Protocol`/`Sec-WebSocket-Extensions`, duplicate `Sec-WebSocket-Accept`, RSV
+  bits, masked server frames, and non-minimal 16-bit/64-bit frame lengths, caps frames and
+  reassembled messages at `MaxGatewayFrameBytes` (64 KiB) and inbound peer control frames at 8,
+  enforces TLS 1.2+, and honors context cancellation, deadlines, and connect/overall timeouts.
 - `ParseRetryAfter` rejects NaN, infinity, negative numbers, and delays above 24 hours.
 
 ### Testing fake guard
 
 - `Service.InstallFake` refuses unless `APP_ENV=testing`.
 - `laraveldiscord.Package.Register` refuses to boot in `APP_ENV=production` without a usable bot
-  token or with a `*discordtest.Fake` configured.
-
+  token, with any custom `Config.Sender` whose `HasToken()` returns `false`, or with a
+  `*discordtest.Fake` configured.
 ## Residual risks and application responsibilities
 
 - **Markdown and mention injection:** Applications interpolating untrusted text into

@@ -154,8 +154,9 @@ tests = [
 [[ability]]
 id = "channel.skip_without_route"
 upstream = "DiscordChannel::send() returns without building or sending when notifiable provides no route"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Laravel for Go v0.3.0's `notification.Notifier` calls `Notification.Messages(notifiable)` once to collect payloads for every channel before checking each channel's route, so `Messages` still runs when a recipient returns a zero `Route`, and the `discord` channel then skips delivery cleanly with zero HTTP requests."
 tests = [
   "laraveldiscord/laraveldiscord_test.go::TestChannelSendAndSkipMatchPHPFixtures",
   "testdata/conformance/channel.json#channel:skip:null-route",

@@ -60,10 +60,8 @@ opts := laravel.Options{
 	},
 }
 
-routes := notification.Routes{
-	laraveldiscord.ChannelName: laraveldiscord.ChannelRoute("123456789012345678"),
-}
-err := notification.Send(ctx, DeployFinished{Version: "v1.0.0"}, any(routes))
+team := &DeployTeam{ChannelID: "123456789012345678"}
+err := notification.Send(ctx, DeployFinished{Version: "v1.0.0"}, team)
 '''
 
 [[example]]

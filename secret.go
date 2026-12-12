@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -85,10 +86,9 @@ var allowedTransportMessages = map[string]struct{}{
 	"failed configuring tls for gateway":                         {},
 	"failed reading discord response body":                       {},
 	"gateway frame exceeded size limit":                          {},
+	"gateway identify canceled":                                  {},
 	"gateway identify timed out":                                 {},
 	"gateway sent too many control frames before replying":       {},
-	"gateway tcp connect timed out":                              {},
-	"gateway tls handshake failed":                               {},
 	"gateway tls handshake timed out":                            {},
 	"gateway url missing host":                                   {},
 	"gateway url missing port":                                   {},
@@ -302,7 +302,7 @@ func SanitizeTransportMessage(raw, token string) string {
 // Enforces [MaxGatewayFrameBytes] before JSON parsing and never echoes raw
 // untrusted WebSocket payload text so a hostile or misconfigured gateway cannot
 // reflect the bot token or inject terminal escape sequences into console output.
-func SanitizeGatewayError(raw, _ string) string {
+func SanitizeGatewayError(raw, token string) string {
 	if len(raw) > MaxGatewayFrameBytes {
 		return withheldGatewayDescription
 	}
@@ -314,11 +314,15 @@ func SanitizeGatewayError(raw, _ string) string {
 	if !ok {
 		return withheldGatewayDescription
 	}
-	var op int64
-	if err := json.Unmarshal(rawOp, &op); err == nil {
-		return fmt.Sprintf("unexpected gateway opcode %d", op)
+	op, ok := parseStrictInt64(rawOp)
+	if !ok || op < 0 || op > 4999 {
+		return withheldGatewayDescription
 	}
-	return withheldGatewayDescription
+	opStr := strconv.FormatInt(op, 10)
+	if token != "" && (strings.EqualFold(opStr, token) || strings.Contains(strings.ToLower(token), opStr) && len(opStr) >= 4 || containsTokenFragment(opStr, token)) {
+		return withheldGatewayDescription
+	}
+	return fmt.Sprintf("unexpected gateway opcode %d", op)
 }
 
 func hasControlRune(s string) bool {

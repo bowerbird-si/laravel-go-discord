@@ -122,6 +122,9 @@ func (f *Fake) SetPrivateChannel(userID, channelID string) *Fake {
 		panic(fmt.Sprintf("discordtest: SetPrivateChannel invalid channelID: %v", err))
 	}
 	f.mu.Lock()
+	if f.dmChannels == nil {
+		f.dmChannels = make(map[discord.Snowflake]discord.Snowflake)
+	}
 	f.dmChannels[u] = ch
 	f.mu.Unlock()
 	return f
@@ -157,6 +160,9 @@ func (f *Fake) FailChannel(channelID string, err error) *Fake {
 	if err == nil {
 		delete(f.channelFailures, ch)
 	} else {
+		if f.channelFailures == nil {
+			f.channelFailures = make(map[discord.Snowflake]error)
+		}
 		f.channelFailures[ch] = err
 	}
 	f.mu.Unlock()
@@ -262,6 +268,9 @@ func (f *Fake) GetPrivateChannel(_ context.Context, userID string) (discord.Snow
 	}
 	ch, ok := f.dmChannels[user]
 	if !ok {
+		if f.dmChannels == nil {
+			f.dmChannels = make(map[discord.Snowflake]discord.Snowflake)
+		}
 		f.nextDMSeq++
 		ch, _ = discord.SnowflakeFromUint64(900000000000000000 + f.nextDMSeq)
 		f.dmChannels[user] = ch
@@ -466,8 +475,9 @@ func matchesAllSent(r SentRecord, match []func(SentRecord) bool) bool {
 }
 
 type cloneKey struct {
-	typ reflect.Type
-	ptr uintptr
+	typ    reflect.Type
+	ptr    uintptr
+	length int
 }
 
 func deepCloneMap(m map[string]any) map[string]any {
@@ -508,7 +518,7 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 		if len(x) == 0 {
 			return []any{}
 		}
-		k := cloneKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
+		k := cloneKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer(), length: len(x)}
 		if prev, ok := seen[k]; ok {
 			return prev
 		}
@@ -525,7 +535,7 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 		if len(x) == 0 {
 			return []map[string]any{}
 		}
-		k := cloneKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
+		k := cloneKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer(), length: len(x)}
 		if prev, ok := seen[k]; ok {
 			return prev
 		}
@@ -538,6 +548,72 @@ func deepCloneAny(v any, seen map[cloneKey]any) any {
 		}
 		return out
 	default:
-		return v
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Map:
+			if rv.IsNil() {
+				return v
+			}
+			k := cloneKey{typ: rv.Type(), ptr: rv.Pointer()}
+			if prev, ok := seen[k]; ok {
+				return prev
+			}
+			out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+			seen[k] = out.Interface()
+			iter := rv.MapRange()
+			for iter.Next() {
+				kVal := reflect.ValueOf(deepCloneAny(iter.Key().Interface(), seen))
+				out.SetMapIndex(kVal, cloneReflectVal(iter.Value(), seen))
+			}
+			return out.Interface()
+		case reflect.Slice:
+			if rv.IsNil() {
+				return v
+			}
+			if rv.Len() == 0 {
+				return reflect.MakeSlice(rv.Type(), 0, 0).Interface()
+			}
+			k := cloneKey{typ: rv.Type(), ptr: rv.Pointer(), length: rv.Len()}
+			if prev, ok := seen[k]; ok {
+				return prev
+			}
+			out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			seen[k] = out.Interface()
+			for i := range rv.Len() {
+				out.Index(i).Set(cloneReflectVal(rv.Index(i), seen))
+			}
+			return out.Interface()
+		case reflect.Array:
+			out := reflect.New(rv.Type()).Elem()
+			for i := range rv.Len() {
+				out.Index(i).Set(cloneReflectVal(rv.Index(i), seen))
+			}
+			return out.Interface()
+		case reflect.Pointer:
+			if rv.IsNil() {
+				return v
+			}
+			k := cloneKey{typ: rv.Type(), ptr: rv.Pointer()}
+			if prev, ok := seen[k]; ok {
+				return prev
+			}
+			out := reflect.New(rv.Type().Elem())
+			seen[k] = out.Interface()
+			out.Elem().Set(cloneReflectVal(rv.Elem(), seen))
+			return out.Interface()
+		default:
+			return v
+		}
 	}
+}
+
+func cloneReflectVal(rv reflect.Value, seen map[cloneKey]any) reflect.Value {
+	if !rv.IsValid() {
+		return rv
+	}
+	cloned := deepCloneAny(rv.Interface(), seen)
+	if cloned == nil {
+		return reflect.Zero(rv.Type())
+	}
+	return reflect.ValueOf(cloned)
 }

@@ -1,10 +1,15 @@
 package discord
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
+	"strconv"
+	"strings"
 )
 
 // Message is a fluent Discord Bot API message builder.
@@ -217,11 +222,28 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON restores m from queued notification JSON.
+// UnmarshalJSON restores m from queued notification JSON while preserving exact
+// 64-bit integer values in embeds and components.
 func (m *Message) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
 	var raw storedMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := dec.Decode(&raw); err != nil {
 		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("discord: unexpected trailing data in message JSON")
+	}
+	for i, e := range raw.Embeds {
+		if e != nil {
+			raw.Embeds[i] = normalizeJSONNumbers(e).(map[string]any)
+		}
+	}
+	for i, c := range raw.Components {
+		if c != nil {
+			raw.Components[i] = normalizeJSONNumbers(c).(map[string]any)
+		}
 	}
 	next := Create(raw.Body).Embeds(raw.Embeds).Components(raw.Components)
 	*m = next
@@ -273,14 +295,72 @@ func validateJSONValue(v any, depth int) error {
 		switch rv.Kind() {
 		case reflect.Func, reflect.Chan, reflect.Complex64, reflect.Complex128, reflect.UnsafePointer:
 			return fmt.Errorf("unsupported payload type %T", v)
+		case reflect.Slice, reflect.Array:
+			for i := range rv.Len() {
+				if err := validateJSONValue(rv.Index(i).Interface(), depth+1); err != nil {
+					return err
+				}
+			}
+		case reflect.Map:
+			iter := rv.MapRange()
+			for iter.Next() {
+				if err := validateJSONValue(iter.Value().Interface(), depth+1); err != nil {
+					return err
+				}
+			}
+		case reflect.Pointer:
+			if !rv.IsNil() {
+				return validateJSONValue(rv.Elem().Interface(), depth+1)
+			}
 		}
 		return nil
 	}
 }
 
+func normalizeJSONNumbers(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		if x == nil {
+			return nil
+		}
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = normalizeJSONNumbers(val)
+		}
+		return out
+	case []any:
+		if x == nil {
+			return nil
+		}
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = normalizeJSONNumbers(elem)
+		}
+		return out
+	case json.Number:
+		s := x.String()
+		if !strings.ContainsAny(s, ".eE") {
+			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return i
+			}
+			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+				return u
+			}
+			return x
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
+		return x
+	default:
+		return v
+	}
+}
+
 type cloneVisitKey struct {
-	typ reflect.Type
-	ptr uintptr
+	typ    reflect.Type
+	ptr    uintptr
+	length int
 }
 
 func cloneMapSlice(src []map[string]any) []map[string]any {
@@ -332,7 +412,7 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 		if len(x) == 0 {
 			return []any{}
 		}
-		key := cloneVisitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
+		key := cloneVisitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer(), length: len(x)}
 		if prev, ok := seen[key]; ok {
 			return prev
 		}
@@ -349,7 +429,7 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 		if len(x) == 0 {
 			return []map[string]any{}
 		}
-		key := cloneVisitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
+		key := cloneVisitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer(), length: len(x)}
 		if prev, ok := seen[key]; ok {
 			return prev
 		}
@@ -362,6 +442,73 @@ func deepCloneAnySeen(v any, seen map[cloneVisitKey]any) any {
 		}
 		return out
 	default:
-		return v
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Map:
+			if rv.IsNil() {
+				return v
+			}
+			key := cloneVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+			if prev, ok := seen[key]; ok {
+				return prev
+			}
+			out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+			seen[key] = out.Interface()
+			iter := rv.MapRange()
+			for iter.Next() {
+				kVal := reflect.ValueOf(deepCloneAnySeen(iter.Key().Interface(), seen))
+				elemVal := cloneReflectValue(iter.Value(), seen)
+				out.SetMapIndex(kVal, elemVal)
+			}
+			return out.Interface()
+		case reflect.Slice:
+			if rv.IsNil() {
+				return v
+			}
+			if rv.Len() == 0 {
+				return reflect.MakeSlice(rv.Type(), 0, 0).Interface()
+			}
+			key := cloneVisitKey{typ: rv.Type(), ptr: rv.Pointer(), length: rv.Len()}
+			if prev, ok := seen[key]; ok {
+				return prev
+			}
+			out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			seen[key] = out.Interface()
+			for i := range rv.Len() {
+				out.Index(i).Set(cloneReflectValue(rv.Index(i), seen))
+			}
+			return out.Interface()
+		case reflect.Array:
+			out := reflect.New(rv.Type()).Elem()
+			for i := range rv.Len() {
+				out.Index(i).Set(cloneReflectValue(rv.Index(i), seen))
+			}
+			return out.Interface()
+		case reflect.Pointer:
+			if rv.IsNil() {
+				return v
+			}
+			key := cloneVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+			if prev, ok := seen[key]; ok {
+				return prev
+			}
+			out := reflect.New(rv.Type().Elem())
+			seen[key] = out.Interface()
+			out.Elem().Set(cloneReflectValue(rv.Elem(), seen))
+			return out.Interface()
+		default:
+			return v
+		}
 	}
+}
+
+func cloneReflectValue(rv reflect.Value, seen map[cloneVisitKey]any) reflect.Value {
+	if !rv.IsValid() {
+		return rv
+	}
+	cloned := deepCloneAnySeen(rv.Interface(), seen)
+	if cloned == nil {
+		return reflect.Zero(rv.Type())
+	}
+	return reflect.ValueOf(cloned)
 }
