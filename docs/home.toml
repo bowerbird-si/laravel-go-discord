@@ -1,0 +1,79 @@
+tagline = "Discord Bot API notification channel for Go and Laravel for Go"
+lead = "Go port of `laravel-notification-channels/discord` 1.8.0, verified against 38 shared PHP 8.5 fixtures. Includes a standard-library-only core with fluent message builder, DM channel resolution, zero-logging RFC 6455 Gateway v10 identify, a Laravel for Go v0.3.0 channel and `discord:setup` command, and an in-memory test fake."
+install = "go get github.com/bowerbird-si/laravel-go-discord"
+
+[[feature]]
+title = "Standard-library core"
+text = "The root `discord` package and `discordtest` import only the Go standard library and build on 32-bit `GOARCH=386`. Use them standalone or with Laravel for Go."
+
+[[feature]]
+title = "Body, embeds, and components"
+text = "`discord.Message` is an immutable builder that produces PHP-compatible JSON payloads for `POST /channels/{channel}/messages` and round-trips through `encoding/json/v2`."
+
+[[feature]]
+title = "DM channel resolution"
+text = "Open user DM channels explicitly via `GetPrivateChannel` (`POST /users/@me/channels`) or route with `laraveldiscord.DirectMessageRoute` for automatic DM delivery."
+
+[[feature]]
+title = "Gateway v10 `discord:setup`"
+text = "Registers `discord:setup` with snowflake-validated OAuth2 invite links and a pure-stdlib zero-logging RFC 6455 `Hello -> Identify -> READY` handshake."
+
+[[feature]]
+title = "Snowflake and token safety"
+text = "Validates every ID as a Discord snowflake before URL construction, redacts `BotToken` across formatting verbs, logs, and JSON, and rejects HTTP redirects."
+
+[[feature]]
+title = "In-memory testing fake"
+text = "`discordtest.New()` and `laraveldiscord.Fake(client)` capture messages, DM lookups, and gateway identifies with no bot token, and production refuses fakes."
+
+[[example]]
+title = "Build a Discord message"
+text = "Build text content, embeds, and interactive components with exact PHP wire JSON output."
+lang = "go"
+code = '''
+message := discord.Create("Deployment **v1.0.0** is live!").
+	Embed(map[string]any{
+		"title": "Release v1.0.0",
+		"url":   "https://example.com/releases/v1.0.0",
+		"color": 5814783,
+	}).
+	Components([]map[string]any{
+		{
+			"type": 1,
+			"components": []map[string]any{
+				{"type": 2, "label": "View Release", "style": 5, "url": "https://example.com/releases/v1.0.0"},
+			},
+		},
+	})
+
+raw, err := json.Marshal(message.ToPayload())
+'''
+
+[[example]]
+title = "Send via the Laravel for Go channel"
+text = "Register `laraveldiscord.New()` in `bootstrap/app.go` and route recipients to a channel or user DM."
+lang = "go"
+code = '''
+opts := laravel.Options{
+	Packages: []laravel.Package{
+		laraveldiscord.New(),
+	},
+}
+
+routes := notification.Routes{
+	laraveldiscord.ChannelName: laraveldiscord.ChannelRoute("123456789012345678"),
+}
+err := notification.Send(ctx, DeployFinished{Version: "v1.0.0"}, any(routes))
+'''
+
+[[example]]
+title = "Test without a bot token"
+text = "`laraveldiscord.Fake(client)` runs only in `APP_ENV=testing` and records channel sends, DM lookups, and gateway identifies."
+lang = "go"
+code = '''
+fake := laraveldiscord.Fake(client)
+fake.SetPrivateChannel("987654321098765432", "111222333444555666")
+
+err := notification.Send(client.Context(), alert, user)
+fake.AssertSentTo(t, "111222333444555666")
+'''
