@@ -137,8 +137,8 @@ func BuildIdentifyPayload(token BotToken, props GatewayIdentifyProperties) ([]by
 	env := identifyEnvelope{
 		Op: 2,
 		D: identifyData{
-			Token:   token.ExposeSecret(),
-			Intents: 0,
+			Token:      token.ExposeSecret(),
+			Intents:    0,
 			Properties: identifyProperties(props),
 		},
 	}
