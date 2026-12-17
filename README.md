@@ -6,7 +6,7 @@
 
 Go port of [`laravel-notification-channels/discord`](https://github.com/laravel-notification-channels/discord) 1.8.0: Discord Bot API notification channel for Go and Laravel for Go, with fluent message builder, DM channel resolution, and Gateway v10 `discord:setup` command.
 
-The module has three packages. The root `discord` package imports only the Go standard library: it builds PHP-compatible JSON payloads (`content`, `embeds`, `components`), validates snowflakes and endpoints, sends REST requests (`POST /channels/{channel}/messages`, `POST /users/@me/channels`, `GET /gateway`), redacts bot tokens fail-closed, and implements a zero-logging RFC 6455 Discord Gateway v10 handshake. `laraveldiscord` adds the `"discord"` Laravel for Go v0.3.0 notification channel, `DISCORD_*` configuration, `Service`, and the `discord:setup` console command. `discordtest` provides an in-memory fake for tests.
+The module has three packages. The root `discord` package imports only the Go standard library: it builds PHP-compatible JSON payloads (`content`, `embeds`, `components`), validates snowflakes and endpoints, sends REST requests (`POST /channels/{channel}/messages`, `POST /users/@me/channels`, `GET /gateway`), redacts bot tokens fail-closed, and implements a zero-logging RFC 6455 Discord Gateway v10 handshake. `laraveldiscord` adds the `"discord"` Laravel for Go v0.4.0 notification channel, `DISCORD_*` configuration, `Service`, and the `discord:setup` console command. `discordtest` provides an in-memory fake for tests.
 
 ## Quick start
 
@@ -108,7 +108,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 Every deliberate difference is recorded in [`parity.toml`](parity.toml) and detailed in [Migrating from PHP](docs/migrating-from-php.md):
 
-- **No-route message-building order (`channel.skip_without_route`):** PHP's `DiscordChannel::send()` checks the recipient route before calling `toDiscord()`. In Laravel for Go v0.3.0, `notification.Notifier` calls `Notification.Messages(notifiable)` once to gather payloads for all channels before evaluating each channel's route; when `DiscordRoute()` returns a zero `Route`, the `"discord"` channel skips delivery cleanly with zero HTTP requests.
+- **No-route message-building order (`channel.skip_without_route`):** PHP's `DiscordChannel::send()` checks the recipient route before calling `toDiscord()`. In Laravel for Go v0.4.0, `notification.Notifier` calls `Notification.Messages(notifiable)` once to gather payloads for all channels before evaluating each channel's route; when `DiscordRoute()` returns a zero `Route`, the `"discord"` channel skips delivery cleanly with zero HTTP requests.
 - **WebSocket factory (`setup.get_socket`):** Instead of a subclassable `SetupCommand::getSocket($gateway)` factory returning `WebSocket\Client`, Go injects the `discord.GatewayTransport` interface with a built-in, zero-logging pure-stdlib RFC 6455 `WebSocketGatewayTransport`.
 - **Gateway identify handshake (`setup.gateway_identify`):** PHP 1.8.0 sends a legacy OP 2 Identify frame (without `intents`, using `$`-prefixed properties) before reading and treats OP 10 `Hello` as success. Because Discord sends `Hello` before authenticating the token, that check can report success for a revoked token. Go implements Discord Gateway v10 (`?v=10&encoding=json`): reads OP 10 `Hello` and validates `d.heartbeat_interval` first, sends OP 2 `Identify` with `intents: 0` and `os`/`browser`/`device` properties, services OP 1 heartbeats, and requires OP 0 `READY` (failing on close code `4004`, OP 9 `Invalid Session`, or timeout).
 - **Snowflake ID validation:** Channel IDs, user IDs, DM channel response IDs, and `discord:setup` OAuth client IDs are validated as Discord snowflakes (`1..=20` ASCII digits, non-zero `uint64`) before reaching URL paths or OAuth links.
@@ -136,7 +136,7 @@ In `APP_ENV=production`, the application refuses to start without a usable bot t
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-discord` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-discord` | `go.laravel.com` v0.4.0 | v0.4.0 | v0.4.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
