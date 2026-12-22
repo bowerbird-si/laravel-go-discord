@@ -1,5 +1,5 @@
 tagline = "Discord Bot API notification channel for Go and Laravel for Go"
-lead = "Go port of `laravel-notification-channels/discord` 1.8.0, verified against 38 shared PHP 8.5 fixtures. Includes a standard-library-only core with fluent message builder, DM channel resolution, zero-logging RFC 6455 Gateway v10 identify, a Laravel for Go v0.4.0 channel and `discord:setup` command, and an in-memory test fake."
+lead = "Go port of `laravel-notification-channels/discord` 1.8.0, verified against 38 shared PHP 8.5 fixtures. Includes a standard-library-only core with fluent message builder, DM channel resolution, zero-logging RFC 6455 Gateway v10 identify, a Laravel for Go v0.5.0 channel and `discord:setup` command, and an in-memory test fake."
 install = "go get github.com/bowerbird-si/laravel-go-discord"
 
 [[feature]]

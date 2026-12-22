@@ -9,7 +9,7 @@ The module contains three packages:
 | Package | What it provides |
 | --- | --- |
 | `discord` | Immutable `Message` builder, `Snowflake`, `BotToken`, `Endpoint`, `GatewayEndpoint`, hardened HTTP REST client (`Send`, `SendRaw`, `GetPrivateChannel`, `GetGateway`), and pure-stdlib zero-logging RFC 6455 Gateway v10 transport. Standard library only. |
-| `laraveldiscord` | Laravel for Go v0.4.0 package: `DISCORD_*` configuration, the `"discord"` notification channel, `Notifiable`, `Route`, `Service`, and the `discord:setup` console command. |
+| `laraveldiscord` | Laravel for Go v0.5.0 package: `DISCORD_*` configuration, the `"discord"` notification channel, `Notifiable`, `Route`, `Service`, and the `discord:setup` console command. |
 | `discordtest` | Framework-free in-memory fake implementing `discord.Sender` with scripted HTTP, API, and gateway errors and `testing.TB` assertions. |
 
 Install the module with `go get github.com/bowerbird-si/laravel-go-discord`.

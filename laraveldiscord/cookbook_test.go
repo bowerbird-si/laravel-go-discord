@@ -23,7 +23,7 @@ type cookbookDeployAlert struct {
 	URL     string
 }
 
-func (a cookbookDeployAlert) Messages(_ notification.Routes) (notification.Messages, error) {
+func (a cookbookDeployAlert) Messages(_ context.Context, _ notification.Routes) (notification.Messages, error) {
 	return notification.Messages{
 		Channels: []any{
 			discord.Create(fmt.Sprintf("Deployment **%s** is live!", a.Version)).
@@ -61,7 +61,7 @@ type cookbookExportReady struct {
 	FileName string
 }
 
-func (n cookbookExportReady) Messages(_ *cookbookAccountUser) (notification.Messages, error) {
+func (n cookbookExportReady) Messages(_ context.Context, _ *cookbookAccountUser) (notification.Messages, error) {
 	return notification.Messages{
 		Channels: []any{
 			discord.Create(fmt.Sprintf("Your export **%s** is ready to download.", n.FileName)),

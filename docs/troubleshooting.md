@@ -40,4 +40,4 @@ Set `DISCORD_BOT_TOKEN` in production and keep `discordtest.Fake` strictly in te
 
 ## Building on 32-bit `GOARCH=386`
 
-The root `discord` package and `discordtest` import only the Go standard library and build cleanly on `GOARCH=386`. `laraveldiscord` imports `go.laravel.com` v0.3.0, whose `pagination` package overflows 32-bit `int`; test core packages with `GOARCH=386 go test . ./discordtest`.
+The root `discord` package and `discordtest` import only the Go standard library and build cleanly on `GOARCH=386`. `laraveldiscord` imports `go.laravel.com` v0.5.0, whose `pagination` package overflows 32-bit `int`; test core packages with `GOARCH=386 go test . ./discordtest`.

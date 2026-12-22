@@ -5,7 +5,7 @@ Add `laravel-go-discord` to your Go or Laravel for Go project, register the pack
 ## Prerequisites
 
 - Go 1.27 or newer
-- For Laravel integration: `go.laravel.com` v0.4.0
+- For Laravel integration: `go.laravel.com` v0.5.0
 - A Discord bot token from the Discord Developer Portal (use synthetic tokens in local tests)
 
 ## Installation
@@ -109,7 +109,7 @@ type DeployFinished struct {
 	Version string
 }
 
-func (n DeployFinished) Messages(_ *DeployTeam) (notification.Messages, error) {
+func (n DeployFinished) Messages(_ context.Context, _ *DeployTeam) (notification.Messages, error) {
 	return notification.Messages{
 		Channels: []any{
 			discord.Create(fmt.Sprintf("Deployment **%s** is live!", n.Version)).

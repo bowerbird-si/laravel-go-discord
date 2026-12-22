@@ -49,7 +49,7 @@ type msgNotification struct {
 	msg discord.Message
 }
 
-func (n msgNotification) Messages(_ any) (notification.Messages, error) {
+func (n msgNotification) Messages(_ context.Context, _ any) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{n.msg}}, nil
 }
 

@@ -1,6 +1,7 @@
 package laraveldiscord_test
 
 import (
+	"context"
 	"fmt"
 
 	laravel "go.laravel.com"
@@ -22,7 +23,7 @@ type deployFinished struct {
 	Version string
 }
 
-func (n deployFinished) Messages(_ *deployTeam) (notification.Messages, error) {
+func (n deployFinished) Messages(_ context.Context, _ *deployTeam) (notification.Messages, error) {
 	return notification.Messages{
 		Channels: []any{
 			discord.Create(fmt.Sprintf("Deployment **%s** is live!", n.Version)).

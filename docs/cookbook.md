@@ -16,7 +16,7 @@ type DeployAlert struct {
 	URL     string
 }
 
-func (a DeployAlert) Messages(_ notification.Routes) (notification.Messages, error) {
+func (a DeployAlert) Messages(_ context.Context, _ notification.Routes) (notification.Messages, error) {
 	return notification.Messages{
 		Channels: []any{
 			discord.Create(fmt.Sprintf("Deployment **%s** is live!", a.Version)).
@@ -69,7 +69,7 @@ type ExportReady struct {
 	FileName string
 }
 
-func (n ExportReady) Messages(_ *AccountUser) (notification.Messages, error) {
+func (n ExportReady) Messages(_ context.Context, _ *AccountUser) (notification.Messages, error) {
 	return notification.Messages{
 		Channels: []any{
 			discord.Create(fmt.Sprintf("Your export **%s** is ready to download.", n.FileName)),
